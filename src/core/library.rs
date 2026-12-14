@@ -1,16 +1,21 @@
+use crate::core::format::now_unix;
 use crate::core::model::LibraryDisc;
 use crate::core::paths;
-use crate::core::util::{now_unix, same_path};
+use crate::core::paths::same_path;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Deserialize)]
 struct LibraryFile {
     #[serde(default)]
-    version: u32,
-    #[serde(default)]
     discs: Vec<LibraryDisc>,
+}
+
+#[derive(Serialize)]
+struct LibraryFileRef<'a> {
+    version: u32,
+    discs: &'a [LibraryDisc],
 }
 
 #[derive(Default)]
@@ -24,7 +29,13 @@ impl Library {
         let Ok(bytes) = std::fs::read(&path) else {
             return Self::default();
         };
-        let parsed: LibraryFile = serde_json::from_slice(&bytes).unwrap_or_default();
+        let parsed: LibraryFile = match serde_json::from_slice(&bytes) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                let _ = std::fs::rename(&path, path.with_extension("json.corrupt"));
+                return Self::default();
+            }
+        };
         Self {
             discs: parsed.discs,
         }
@@ -32,9 +43,9 @@ impl Library {
 
     pub fn save(&self) -> Result<()> {
         paths::ensure_dirs()?;
-        let file = LibraryFile {
+        let file = LibraryFileRef {
             version: 1,
-            discs: self.discs.clone(),
+            discs: &self.discs,
         };
         let json = serde_json::to_vec_pretty(&file)?;
         let path = paths::library_file();

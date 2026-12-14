@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::core::model::{MountRecord, is_primary_image};
 use crate::core::mounts::MountStore;
-use crate::core::{convert, detect, library::Library, paths, util};
+use crate::core::paths::same_path;
+use crate::core::{convert, detect, format, library::Library, paths};
 
 #[cfg(windows)]
 use crate::core::mount;
@@ -107,9 +108,8 @@ enum LibraryCmd {
 
 pub fn run() -> i32 {
     let cli = Cli::parse();
-    let interactive = std::io::stdout().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none()
-        && !cli.no_color;
+    let interactive =
+        std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() && !cli.no_color;
     let mut ui = Ui {
         color: interactive,
         json: cli.json,
@@ -167,11 +167,12 @@ fn drive_string(letter: char) -> String {
 }
 
 fn cmd_mount(image: &Path, letter: Option<char>, open: bool, ui: &mut Ui) -> Result<()> {
-    ui.preface()?;
+    ui.preface();
     if !ui.json {
         ui.line_dim("  reading disc image…");
     }
-    let resolved = detect::resolve(image).with_context(|| format!("reading {}", image.display()))?;
+    let resolved =
+        detect::resolve(image).with_context(|| format!("reading {}", image.display()))?;
 
     #[cfg(windows)]
     {
@@ -197,7 +198,9 @@ fn cmd_mount(image: &Path, letter: Option<char>, open: bool, ui: &mut Ui) -> Res
                 }
                 return Ok(());
             }
-            store.mounts.retain(|m| !util::same_path(&m.source, &resolved.selected));
+            store
+                .mounts
+                .retain(|m| !same_path(&m.source, &resolved.selected));
             let _ = store.save();
         }
 
@@ -216,19 +219,17 @@ fn cmd_mount(image: &Path, letter: Option<char>, open: bool, ui: &mut Ui) -> Res
 
         let mounted = mount::mount_iso(&iso_result.iso).context("mounting disc")?;
 
-        if let Some(want) = letter {
-            if want != mounted.drive {
-                match mount::remount_to(mounted.drive, want) {
-                    Ok(()) => {
-                        let _ = mounted;
-                    }
-                    Err(e) => {
-                        ui.warn(&format!(
-                            "could not switch to {}: {e}; keeping {}",
-                            drive_string(want),
-                            drive_string(mounted.drive)
-                        ));
-                    }
+        if let Some(want) = letter
+            && want != mounted.drive
+        {
+            match mount::remount_to(mounted.drive, want) {
+                Ok(()) => {}
+                Err(e) => {
+                    ui.warn(&format!(
+                        "could not switch to {}: {e}; keeping {}",
+                        drive_string(want),
+                        drive_string(mounted.drive)
+                    ));
                 }
             }
         }
@@ -255,7 +256,7 @@ fn cmd_mount(image: &Path, letter: Option<char>, open: bool, ui: &mut Ui) -> Res
             source: resolved.selected.clone(),
             title: resolved.title(),
             volume_label: volume_label.clone(),
-            mounted_at: util::now_unix(),
+            mounted_at: format::now_unix(),
             method: mounted.method.label().to_string(),
         };
         store.upsert(record.clone());
@@ -294,7 +295,7 @@ fn cmd_mount(image: &Path, letter: Option<char>, open: bool, ui: &mut Ui) -> Res
                 "{} · {} · {} · {}",
                 resolved.format.label(),
                 mode,
-                util::fmt_bytes(resolved.iso_bytes()),
+                format::fmt_bytes(resolved.iso_bytes()),
                 mounted.method.label()
             ));
             ui.hint(&format!(
@@ -317,7 +318,7 @@ fn cmd_mount(image: &Path, letter: Option<char>, open: bool, ui: &mut Ui) -> Res
 }
 
 fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
-    ui.preface()?;
+    ui.preface();
     #[cfg(windows)]
     {
         let mut store = MountStore::load();
@@ -349,7 +350,10 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
                     let label = rec
                         .map(|r| r.volume_label)
                         .unwrap_or_else(|| "disc".to_string());
-                    ui.success(&format!("ejected {}  {label}  ({method})", drive_string(letter)));
+                    ui.success(&format!(
+                        "ejected {}  {label}  ({method})",
+                        drive_string(letter)
+                    ));
                 }
             }
             return Ok(());
@@ -358,9 +362,7 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
         let (letter, hint) = match target {
             Some(t) if is_drive_spec(t) => {
                 let ch = parse_letter(t)?;
-                let hint = store
-                    .find_drive(&drive_string(ch))
-                    .map(|r| r.iso.clone());
+                let hint = store.find_drive(&drive_string(ch)).map(|r| r.iso.clone());
                 (ch, hint)
             }
             Some(t) => {
@@ -368,7 +370,7 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
                 if let Some(rec) = store
                     .mounts
                     .iter()
-                    .find(|r| util::same_path(&r.source, &path) || util::same_path(&r.iso, &path))
+                    .find(|r| same_path(&r.source, &path) || same_path(&r.iso, &path))
                     .cloned()
                 {
                     (parse_letter(&rec.drive)?, Some(rec.iso))
@@ -379,7 +381,11 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
                         .as_ref()
                         .map(|r| {
                             let cached = convert::cached_path(r);
-                            if cached.exists() { cached } else { r.data_file.clone() }
+                            if cached.exists() {
+                                cached
+                            } else {
+                                r.data_file.clone()
+                            }
                         })
                         .unwrap_or(path);
                     match mount::direct_detach(&iso) {
@@ -427,7 +433,9 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
                             .map(|r| r.drive.clone())
                             .collect::<Vec<_>>()
                             .join(", ");
-                        bail!("more than one disc is mounted ({list}); specify a drive or use --all");
+                        bail!(
+                            "more than one disc is mounted ({list}); specify a drive or use --all"
+                        );
                     }
                 }
             }
@@ -444,7 +452,10 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
                 .as_ref()
                 .map(|r| r.volume_label.clone())
                 .unwrap_or_else(|| "disc".into());
-            ui.success(&format!("ejected {}  {label}  ({method})", drive_string(letter)));
+            ui.success(&format!(
+                "ejected {}  {label}  ({method})",
+                drive_string(letter)
+            ));
         }
         Ok(())
     }
@@ -459,19 +470,26 @@ fn cmd_eject(target: Option<&str>, all: bool, ui: &mut Ui) -> Result<()> {
 fn is_drive_spec(s: &str) -> bool {
     let t = s.trim();
     (t.len() == 1 || (t.len() == 2 && t.ends_with(':')) || (t.len() == 3 && t.ends_with(":\\")))
-        && t.chars().next().map(|c| c.is_ascii_alphabetic()).unwrap_or(false)
+        && t.chars()
+            .next()
+            .map(|c| c.is_ascii_alphabetic())
+            .unwrap_or(false)
 }
 
 fn cmd_list(ui: &mut Ui) -> Result<()> {
-    ui.preface()?;
+    ui.preface();
     #[cfg(windows)]
     {
         let mut store = MountStore::load();
         // Drop records whose drive vanished.
         let before = store.mounts.len();
-        store
-            .mounts
-            .retain(|r| r.drive.chars().next().map(mount::drive_exists).unwrap_or(false));
+        store.mounts.retain(|r| {
+            r.drive
+                .chars()
+                .next()
+                .map(mount::drive_exists)
+                .unwrap_or(false)
+        });
         if store.mounts.len() != before {
             let _ = store.save();
         }
@@ -505,15 +523,14 @@ fn cmd_list(ui: &mut Ui) -> Result<()> {
         ui.line_dim(&header);
         for d in mounted {
             let rec = store.find_drive(&drive_string(d.letter));
-            let label = d
-                .label
-                .clone()
-                .unwrap_or_else(|| "—".into());
+            let label = d.label.clone().unwrap_or_else(|| "—".into());
             let source = rec
                 .map(|r| short_name(&r.source))
                 .unwrap_or_else(|| "mounted elsewhere".into());
             let method = rec.map(|r| r.method.clone()).unwrap_or_else(|| "—".into());
-            let age = rec.map(|r| util::fmt_age(r.mounted_at)).unwrap_or_else(|| "—".into());
+            let age = rec
+                .map(|r| format::fmt_age(r.mounted_at))
+                .unwrap_or_else(|| "—".into());
             let drive = format!("{:<7}", format!("{}:", d.letter));
             ui.line(&format!(
                 "  {}{:<26}{:<38}{:<9}{}",
@@ -534,8 +551,9 @@ fn cmd_list(ui: &mut Ui) -> Result<()> {
 }
 
 fn cmd_info(image: &Path, ui: &mut Ui) -> Result<()> {
-    ui.preface()?;
-    let resolved = detect::resolve(image).with_context(|| format!("reading {}", image.display()))?;
+    ui.preface();
+    let resolved =
+        detect::resolve(image).with_context(|| format!("reading {}", image.display()))?;
     let cached = convert::cached_path(&resolved);
     let cache_hit = cached.exists();
 
@@ -578,11 +596,11 @@ fn cmd_info(image: &Path, ui: &mut Ui) -> Result<()> {
     } else {
         ui.kv("conversion", "none needed");
     }
-    ui.kv("sectors", &util::fmt_count(resolved.sectors));
-    ui.kv("disc size", &util::fmt_bytes(resolved.iso_bytes()));
-    ui.kv("source size", &util::fmt_bytes(resolved.source_bytes));
+    ui.kv("sectors", &format::fmt_count(resolved.sectors));
+    ui.kv("disc size", &format::fmt_bytes(resolved.iso_bytes()));
+    ui.kv("source size", &format::fmt_bytes(resolved.source_bytes));
     if resolved.start_byte > 0 {
-        ui.kv("data offset", &util::fmt_bytes(resolved.start_byte));
+        ui.kv("data offset", &format::fmt_bytes(resolved.start_byte));
     }
     if let Some(meta) = &resolved.meta {
         if meta.bootable {
@@ -606,12 +624,7 @@ fn cmd_info(image: &Path, ui: &mut Ui) -> Result<()> {
             .take(6)
             .map(|d| format!("{d}/"))
             .collect::<Vec<_>>();
-        let files = meta
-            .root_files
-            .iter()
-            .take(6)
-            .cloned()
-            .collect::<Vec<_>>();
+        let files = meta.root_files.iter().take(6).cloned().collect::<Vec<_>>();
         let mut items = dirs;
         items.extend(files);
         if !items.is_empty() {
@@ -632,7 +645,7 @@ fn cmd_info(image: &Path, ui: &mut Ui) -> Result<()> {
 fn cmd_library(cmd: LibraryCmd, ui: &mut Ui) -> Result<()> {
     match cmd {
         LibraryCmd::List => {
-            ui.preface()?;
+            ui.preface();
             let lib = Library::load();
             if ui.json {
                 ui.json(&json!({"ok": true, "discs": lib.discs}));
@@ -655,13 +668,17 @@ fn cmd_library(cmd: LibraryCmd, ui: &mut Ui) -> Result<()> {
                     "  {:<44} {} {}",
                     truncate(&label, 42),
                     ui.dim(&mount_col),
-                    ui.dim(&format!("{} · {} mounts", util::fmt_age(d.added_at), d.mount_count))
+                    ui.dim(&format!(
+                        "{} · {} mounts",
+                        format::fmt_age(d.added_at),
+                        d.mount_count
+                    ))
                 ));
             }
             Ok(())
         }
         LibraryCmd::Add { paths } => {
-            ui.preface()?;
+            ui.preface();
             let mut lib = Library::load();
             let mut added = 0u32;
             let mut skipped = 0u32;
@@ -700,7 +717,7 @@ fn cmd_library(cmd: LibraryCmd, ui: &mut Ui) -> Result<()> {
             Ok(())
         }
         LibraryCmd::Scan { dir } => {
-            ui.preface()?;
+            ui.preface();
             if !dir.is_dir() {
                 bail!("not a folder: {}", dir.display());
             }
@@ -709,10 +726,10 @@ fn cmd_library(cmd: LibraryCmd, ui: &mut Ui) -> Result<()> {
             let mut found = 0u32;
             for p in scan_recursive(&dir, 0) {
                 found += 1;
-                if let Ok(resolved) = detect::resolve(&p) {
-                    if lib.add(&resolved.selected) {
-                        added += 1;
-                    }
+                if let Ok(resolved) = detect::resolve(&p)
+                    && lib.add(&resolved.selected)
+                {
+                    added += 1;
                 }
             }
             lib.save()?;
@@ -724,7 +741,7 @@ fn cmd_library(cmd: LibraryCmd, ui: &mut Ui) -> Result<()> {
             Ok(())
         }
         LibraryCmd::Remove { path } => {
-            ui.preface()?;
+            ui.preface();
             let mut lib = Library::load();
             if lib.remove(&path) {
                 lib.save()?;
@@ -757,7 +774,7 @@ fn scan_recursive(dir: &Path, depth: u32) -> Vec<PathBuf> {
 }
 
 fn cmd_cache(clear: bool, ui: &mut Ui) -> Result<()> {
-    ui.preface()?;
+    ui.preface();
     if clear {
         let (files, bytes) = convert::clear_cache()?;
         if ui.json {
@@ -766,16 +783,21 @@ fn cmd_cache(clear: bool, ui: &mut Ui) -> Result<()> {
             ui.success(&format!(
                 "cleared {} file(s), {} freed",
                 files,
-                util::fmt_bytes(bytes)
+                format::fmt_bytes(bytes)
             ));
         }
     } else {
         let (files, bytes) = convert::cache_stats();
         if ui.json {
-            ui.json(&json!({"ok": true, "files": files, "bytes": bytes, "dir": paths::cache_dir()}));
+            ui.json(
+                &json!({"ok": true, "files": files, "bytes": bytes, "dir": paths::cache_dir()}),
+            );
         } else {
             ui.kv("cache", &paths::cache_dir().to_string_lossy());
-            ui.kv("contents", &format!("{} file(s) · {}", files, util::fmt_bytes(bytes)));
+            ui.kv(
+                "contents",
+                &format!("{} file(s) · {}", files, format::fmt_bytes(bytes)),
+            );
             if files > 0 {
                 ui.hint("tray cache --clear");
             }
@@ -785,7 +807,7 @@ fn cmd_cache(clear: bool, ui: &mut Ui) -> Result<()> {
 }
 
 fn cmd_doctor(mount_test: Option<&Path>, ui: &mut Ui) -> Result<()> {
-    ui.preface()?;
+    ui.preface();
     let (cache_files, cache_bytes) = convert::cache_stats();
     let lib = Library::load();
     let store = MountStore::load();
@@ -815,7 +837,10 @@ fn cmd_doctor(mount_test: Option<&Path>, ui: &mut Ui) -> Result<()> {
     } else {
         ui.line(&format!("  {}", ui.bold("TRAY DOCTOR")));
         ui.rule(58);
-        ui.check("platform", &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH));
+        ui.check(
+            "platform",
+            &format!("{} {}", std::env::consts::OS, std::env::consts::ARCH),
+        );
         ui.check(
             "privileges",
             if elevated {
@@ -845,7 +870,7 @@ fn cmd_doctor(mount_test: Option<&Path>, ui: &mut Ui) -> Result<()> {
             &format!(
                 "{} file(s), {} at {}",
                 cache_files,
-                util::fmt_bytes(cache_bytes),
+                format::fmt_bytes(cache_bytes),
                 paths::cache_dir().display()
             ),
         );
@@ -915,7 +940,7 @@ fn truncate(s: &str, max: usize) -> String {
     }
 }
 
-/// "Battlefield Vietnam Redux (USA) (...)(Disc 1)" -> "Battlefield Vietnam Redux · DISC 1"
+/// "Example Disc (USA) (...)(Disc 1)" -> "Example Disc · DISC 1"
 fn short_name(path: &Path) -> String {
     let stem = path
         .file_stem()
@@ -954,9 +979,9 @@ struct Ui {
 }
 
 impl Ui {
-    fn preface(&self) -> Result<()> {
+    fn preface(&self) {
         if self.json {
-            return Ok(());
+            return;
         }
         println!();
         println!(
@@ -965,7 +990,6 @@ impl Ui {
             self.bold("TRAY"),
             self.dim("mounting discs is easy")
         );
-        Ok(())
     }
 
     fn paint(&self, code: &str, s: &str) -> String {
@@ -1067,12 +1091,7 @@ impl Ui {
 
     fn check(&self, key: &str, value: &str) {
         if !self.json {
-            println!(
-                "  {} {:<16}{}",
-                self.green("✓"),
-                self.dim(key),
-                value
-            );
+            println!("  {} {:<16}{}", self.green("✓"), self.dim(key), value);
         }
     }
 
@@ -1093,8 +1112,8 @@ impl Ui {
             self.amber("converting"),
             self.amber(&bar),
             pct,
-            util::fmt_bytes(done * 2048),
-            util::fmt_bytes(total * 2048)
+            format::fmt_bytes(done * 2048),
+            format::fmt_bytes(total * 2048)
         );
         let _ = std::io::stdout().flush();
         self.progress_open = true;
@@ -1110,5 +1129,44 @@ impl Ui {
 
     fn json(&self, v: &serde_json::Value) {
         println!("{}", serde_json::to_string(v).unwrap_or_default());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_drive_letters() {
+        assert_eq!(parse_letter("e:").unwrap(), 'E');
+        assert_eq!(parse_letter("D").unwrap(), 'D');
+        assert!(parse_letter("1").is_err());
+        assert!(parse_letter("").is_err());
+    }
+
+    #[test]
+    fn recognizes_drive_specs() {
+        assert!(is_drive_spec("E"));
+        assert!(is_drive_spec("E:"));
+        assert!(is_drive_spec("e:\\"));
+        assert!(!is_drive_spec("EE"));
+        assert!(!is_drive_spec("E:x"));
+    }
+
+    #[test]
+    fn truncates_by_characters() {
+        assert_eq!(truncate("hello", 5), "hello");
+        assert_eq!(truncate("hello", 4), "hel…");
+        assert_eq!(truncate("héllo", 4), "hél…");
+        assert_eq!(truncate("hello", 1), "…");
+    }
+
+    #[test]
+    fn shortens_disc_names_for_lists() {
+        assert_eq!(
+            short_name(Path::new("Example Disc (USA) (En,Ja) (Disc 2).cue")),
+            "Example Disc · DISC 2"
+        );
+        assert_eq!(short_name(Path::new("Plain Disc.iso")), "Plain Disc");
     }
 }

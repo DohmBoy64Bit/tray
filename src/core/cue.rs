@@ -17,7 +17,6 @@ pub enum TrackMode {
     Audio,
     Other(String),
 }
-
 impl TrackMode {
     pub fn parse(s: &str) -> Self {
         match s.trim().to_ascii_uppercase().as_str() {
@@ -42,7 +41,7 @@ impl TrackMode {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CueTrack {
     pub mode: TrackMode,
     pub file: PathBuf,
@@ -51,7 +50,7 @@ pub struct CueTrack {
     pub index01: Option<u64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct CueSheet {
     pub tracks: Vec<CueTrack>,
 }
@@ -64,10 +63,10 @@ impl CueSheet {
             if next.file_index != track.file_index {
                 break;
             }
-            if let Some(start) = next.index00.or(next.index01) {
-                if Some(start) > track.index01 {
-                    return Some(start);
-                }
+            if let Some(start) = next.index00.or(next.index01)
+                && Some(start) > track.index01
+            {
+                return Some(start);
             }
         }
         None
@@ -78,15 +77,9 @@ fn split_tokens(line: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut in_quotes = false;
-    let mut chars = line.chars().peekable();
-    while let Some(c) = chars.next() {
+    for c in line.chars() {
         match c {
             '"' => in_quotes = !in_quotes,
-            '\\' if in_quotes => {
-                if let Some(next) = chars.next() {
-                    cur.push(next);
-                }
-            }
             c if c.is_whitespace() && !in_quotes => {
                 if !cur.is_empty() {
                     out.push(std::mem::take(&mut cur));
@@ -106,6 +99,9 @@ fn parse_msf(s: &str) -> Option<u64> {
     let m: u64 = parts.next()?.trim().parse().ok()?;
     let sec: u64 = parts.next()?.trim().parse().ok()?;
     let f: u64 = parts.next()?.trim().parse().ok()?;
+    if parts.next().is_some() || sec >= 60 || f >= 75 {
+        return None;
+    }
     Some(m * 60 * 75 + sec * 75 + f)
 }
 
@@ -206,4 +202,76 @@ pub fn parse(path: &Path) -> Result<CueSheet> {
         }
     }
     Ok(CueSheet { tracks })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[test]
+    fn parses_backslash_paths_literally() {
+        let dir = tempdir().unwrap();
+        let sub = dir.path().join("sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("disc.bin"), b"").unwrap();
+        let cue_path = dir.path().join("disc.cue");
+        fs::write(
+            &cue_path,
+            "FILE \"sub\\disc.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n",
+        )
+        .unwrap();
+
+        let sheet = parse(&cue_path).unwrap();
+
+        assert_eq!(sheet.tracks.len(), 1);
+        assert_eq!(sheet.tracks[0].mode, TrackMode::Mode1_2352);
+        assert_eq!(sheet.tracks[0].file, sub.join("disc.bin"));
+        assert_eq!(sheet.tracks[0].index01, Some(0));
+    }
+
+    #[test]
+    fn parses_minutes_seconds_and_frames() {
+        assert_eq!(parse_msf("00:00:00"), Some(0));
+        assert_eq!(parse_msf("01:02:03"), Some(60 * 75 + 2 * 75 + 3));
+        assert_eq!(parse_msf("00:60:00"), None);
+        assert_eq!(parse_msf("00:00:75"), None);
+        assert_eq!(parse_msf("00:00:00:00"), None);
+    }
+
+    #[test]
+    fn finds_end_of_data_track_before_audio() {
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("disc.bin"), b"").unwrap();
+        let cue_path = dir.path().join("disc.cue");
+        fs::write(
+            &cue_path,
+            "FILE \"disc.bin\" BINARY\n  TRACK 01 MODE1/2352\n    INDEX 01 00:00:00\n  TRACK 02 AUDIO\n    INDEX 00 00:08:00\n    INDEX 01 00:10:00\n",
+        )
+        .unwrap();
+
+        let sheet = parse(&cue_path).unwrap();
+
+        assert_eq!(sheet.tracks.len(), 2);
+        assert_eq!(sheet.track_end_sector(0), Some(8 * 75));
+        assert_eq!(sheet.track_end_sector(1), None);
+    }
+
+    #[test]
+    fn rejects_cue_without_tracks() {
+        let dir = tempdir().unwrap();
+        let cue_path = dir.path().join("empty.cue");
+        fs::write(&cue_path, "REM nothing\n").unwrap();
+
+        assert!(parse(&cue_path).is_err());
+    }
+
+    #[test]
+    fn tokenizes_quoted_file_names() {
+        assert_eq!(
+            split_tokens("FILE \"my disc.bin\" BINARY"),
+            vec!["FILE", "my disc.bin", "BINARY"]
+        );
+    }
 }

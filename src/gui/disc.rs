@@ -27,13 +27,13 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
         let t = i as f32 / 9.0;
         let rr = r * (1.40 - t * 0.38);
         let a = (t.powi(2) * 5.5 * dim + 1.0) as u8;
-        painter.circle_filled(c, rr, theme::alpha(Palette::amber, a));
+        painter.circle_filled(c, rr, theme::alpha(Palette::AMBER, a));
     }
     if d.mounted {
         painter.circle_stroke(
             c,
             r + 4.0,
-            Stroke::new(1.0, theme::alpha(Palette::amber, 32)),
+            Stroke::new(1.0, theme::alpha(Palette::AMBER, 32)),
         );
     }
 
@@ -61,9 +61,13 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
     for i in 0..84 {
         let t = i as f32 / 83.0;
         let rr = r * (0.30 + t * 0.685);
-        let a = if i % 9 == 0 { 15 } else { 7 + (i % 4) as u8 * 2 };
+        let a = if i % 9 == 0 {
+            15
+        } else {
+            7 + (i % 4) as u8 * 2
+        };
         let col = if i % 9 == 0 {
-            theme::alpha(Palette::amber, a)
+            theme::alpha(Palette::AMBER, a)
         } else {
             Color32::from_white_alpha(a)
         };
@@ -82,15 +86,15 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
         let mut col = Color32::WHITE;
         let mut alpha = 2.0;
         if w_cyan > 0.0 {
-            col = theme::mix(col, Palette::cyan, w_cyan * 0.85);
+            col = theme::mix(col, Palette::CYAN, w_cyan * 0.85);
             alpha += 6.0 * w_cyan;
         }
         if w_violet > 0.0 {
-            col = theme::mix(col, Palette::violet, w_violet * 0.8);
+            col = theme::mix(col, Palette::VIOLET, w_violet * 0.8);
             alpha += 5.0 * w_violet;
         }
         if w_amber > 0.0 {
-            col = theme::mix(col, Palette::amber, w_amber * 0.75);
+            col = theme::mix(col, Palette::AMBER, w_amber * 0.75);
             alpha += 5.5 * w_amber;
         }
         if w_white > 0.0 {
@@ -122,12 +126,12 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
 
     // Rim.
     painter.circle_stroke(c, r, Stroke::new(1.3, Color32::from_rgb(104, 112, 126)));
+    painter.circle_stroke(c, r - 1.5, Stroke::new(1.0, Color32::from_white_alpha(26)));
     painter.circle_stroke(
         c,
-        r - 1.5,
-        Stroke::new(1.0, Color32::from_white_alpha(26)),
+        r * 0.985,
+        Stroke::new(1.0, Color32::from_black_alpha(120)),
     );
-    painter.circle_stroke(c, r * 0.985, Stroke::new(1.0, Color32::from_black_alpha(120)));
 
     // A physical index mark makes the spin legible.
     let mark = if d.mounted { d.angle } else { -1.35 };
@@ -137,21 +141,16 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
             pos2(c.x + mc * r * 0.905, c.y + ms * r * 0.905),
             pos2(c.x + mc * (r - 0.5), c.y + ms * (r - 0.5)),
         ],
-        Stroke::new(2.2, Palette::amber),
+        Stroke::new(2.2, Palette::AMBER),
     );
     painter.circle_filled(
         pos2(c.x + mc * r * 0.905, c.y + ms * r * 0.905),
         2.0,
-        Palette::amber,
+        Palette::AMBER,
     );
 
     // Printed ring text, kept still so it stays readable while spinning.
-    let vol = theme::ellipsize(
-        painter,
-        d.volume,
-        &theme::mono(9.0),
-        r * 0.62,
-    );
+    let vol = theme::ellipsize(painter, d.volume, &theme::mono(9.0), r * 0.62);
     theme::tracked_centered(
         painter,
         c.x,
@@ -168,7 +167,7 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
         c.y + r * 0.50,
         &tag,
         theme::mono(8.0),
-        theme::alpha(Palette::amber, if d.mounted { 190 } else { 100 }),
+        theme::alpha(Palette::AMBER, if d.mounted { 190 } else { 100 }),
         1.35,
     );
 
@@ -221,31 +220,27 @@ pub fn paint(painter: &Painter, d: &DiscPaint<'_>) {
         c.y + r * 0.115,
         "TRAY",
         theme::mono(7.0),
-        theme::alpha(Palette::amber, 95),
+        theme::alpha(Palette::AMBER, 95),
         1.5,
     );
 
     // Busy / conversion progress on the rim.
     if let Some(p) = d.progress {
         let p = p.clamp(0.0, 1.0);
-        painter.circle_stroke(
-            c,
-            r + 12.0,
-            Stroke::new(2.0, Color32::from_white_alpha(12)),
-        );
+        painter.circle_stroke(c, r + 12.0, Stroke::new(2.0, Color32::from_white_alpha(12)));
         theme::arc_stroke(
             painter,
             c,
             r + 12.0,
             -PI / 2.0,
             -PI / 2.0 + TAU * p,
-            Stroke::new(2.4, Palette::amber),
+            Stroke::new(2.4, Palette::AMBER),
             96,
         );
         let a = -PI / 2.0 + TAU * p;
         let end = pos2(c.x + a.cos() * (r + 12.0), c.y + a.sin() * (r + 12.0));
-        painter.circle_filled(end, 5.0, theme::alpha(Palette::amber, 45));
-        painter.circle_filled(end, 2.0, Palette::amber_hi);
+        painter.circle_filled(end, 5.0, theme::alpha(Palette::AMBER, 45));
+        painter.circle_filled(end, 2.0, Palette::AMBER_HI);
     }
 }
 

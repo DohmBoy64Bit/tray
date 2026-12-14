@@ -2,6 +2,7 @@
 name = "tray"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.98"
 description = "Tray — mounting discs is easy."
 license = "MIT"
 
@@ -28,7 +29,9 @@ rfd = "0.15"
 memchr = "2.7"
 
 eframe = { version = "0.38", default-features = false, features = ["wgpu", "default_fonts"] }
-egui = "0.38"
+
+[dev-dependencies]
+tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101", features = [

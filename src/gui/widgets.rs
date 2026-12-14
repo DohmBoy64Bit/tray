@@ -1,7 +1,7 @@
 use crate::gui::theme::{self, Palette};
 use eframe::egui::{
-    Align2, Color32, CornerRadius, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2,
+    vec2,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -57,20 +57,20 @@ pub fn button(
     match kind {
         ButtonKind::Primary => {
             let fill = if !enabled {
-                Palette::panel_hi
+                Palette::PANEL_HI
             } else if down {
-                Palette::amber_deep
+                Palette::AMBER_DEEP
             } else if hover {
-                Palette::amber_hi
+                Palette::AMBER_HI
             } else {
-                Palette::amber
+                Palette::AMBER
             };
             if hover && enabled {
                 for i in 0..4 {
                     painter.rect_filled(
                         rect.expand(2.0 + i as f32 * 2.5),
                         CornerRadius::same(11 + i),
-                        theme::alpha(Palette::amber, (12 - i * 2) as u8),
+                        theme::alpha(Palette::AMBER, 12 - i * 2),
                     );
                 }
             }
@@ -83,7 +83,7 @@ pub fn button(
                     if enabled {
                         Color32::from_white_alpha(55)
                     } else {
-                        Palette::line
+                        Palette::LINE
                     },
                 ),
                 StrokeKind::Inside,
@@ -98,9 +98,9 @@ pub fn button(
         }
         ButtonKind::Ghost => {
             let fill = if down {
-                Palette::panel_row
+                Palette::PANEL_ROW
             } else if hover {
-                Palette::panel_hi
+                Palette::PANEL_HI
             } else {
                 Color32::TRANSPARENT
             };
@@ -108,13 +108,20 @@ pub fn button(
             painter.rect_stroke(
                 rect,
                 radius,
-                Stroke::new(1.0, if hover { Palette::line } else { Palette::line_soft }),
+                Stroke::new(
+                    1.0,
+                    if hover {
+                        Palette::LINE
+                    } else {
+                        Palette::LINE_SOFT
+                    },
+                ),
                 StrokeKind::Inside,
             );
         }
         ButtonKind::Quiet => {
             if hover {
-                painter.rect_filled(rect, radius, Palette::panel_hi);
+                painter.rect_filled(rect, radius, Palette::PANEL_HI);
             }
         }
     }
@@ -124,16 +131,16 @@ pub fn button(
             if enabled {
                 Color32::from_rgb(25, 20, 10)
             } else {
-                Palette::faint
+                Palette::FAINT
             }
         }
         _ => {
             if !enabled {
-                Palette::faint
+                Palette::FAINT
             } else if hover {
-                Palette::text
+                Palette::TEXT
             } else {
-                Palette::dim
+                Palette::DIM
             }
         }
     };
@@ -174,18 +181,18 @@ pub fn window_control(ui: &Ui, rect: Rect, close: bool) -> Response {
             rect.shrink(3.0),
             CornerRadius::same(7),
             if close {
-                theme::alpha(Palette::red, 42)
+                theme::alpha(Palette::RED, 42)
             } else {
-                Palette::panel_hi
+                Palette::PANEL_HI
             },
         );
     }
     let color = if close && hover {
-        Palette::red
+        Palette::RED
     } else if hover {
-        Palette::text
+        Palette::TEXT
     } else {
-        Palette::faint
+        Palette::FAINT
     };
     let center = rect.center();
     if close {
@@ -201,13 +208,13 @@ pub fn icon_button(ui: &Ui, rect: Rect, id: &'static str, icon: Icon) -> Respons
     let hover = resp.hovered();
     let painter = ui.painter();
     if hover {
-        painter.rect_filled(rect, CornerRadius::same(7), Palette::panel_hi);
+        painter.rect_filled(rect, CornerRadius::same(7), Palette::PANEL_HI);
     }
     paint_icon(
         painter,
         icon,
         rect.center(),
-        if hover { Palette::text } else { Palette::dim },
+        if hover { Palette::TEXT } else { Palette::DIM },
     );
     resp
 }
@@ -240,11 +247,11 @@ pub fn mini_disc(
     selected: bool,
 ) {
     let base = if mounted {
-        Palette::amber
+        Palette::AMBER
     } else if selected {
-        Palette::text
+        Palette::TEXT
     } else {
-        Palette::dim
+        Palette::DIM
     };
     painter.circle_filled(center, radius, Color32::from_rgb(19, 22, 26));
     painter.circle_stroke(center, radius, Stroke::new(1.0, theme::alpha(base, 90)));
@@ -256,9 +263,17 @@ pub fn mini_disc(
         );
     }
     if mounted {
-        painter.circle_stroke(center, radius + 2.5, Stroke::new(1.0, theme::alpha(Palette::amber, 60)));
+        painter.circle_stroke(
+            center,
+            radius + 2.5,
+            Stroke::new(1.0, theme::alpha(Palette::AMBER, 60)),
+        );
     }
-    painter.circle_filled(center, radius * 0.17, Palette::bg);
-    painter.circle_stroke(center, radius * 0.17, Stroke::new(0.8, theme::alpha(base, 160)));
+    painter.circle_filled(center, radius * 0.17, Palette::BG);
+    painter.circle_stroke(
+        center,
+        radius * 0.17,
+        Stroke::new(0.8, theme::alpha(base, 160)),
+    );
     painter.circle_filled(center, radius * 0.07, Color32::from_rgb(5, 6, 8));
 }

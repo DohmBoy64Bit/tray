@@ -16,6 +16,8 @@ fn show_error(message: &str) {
 
     let text = HSTRING::from(message);
     let title = HSTRING::from("Tray");
+    // SAFETY: both HSTRING values are null-terminated and live until the
+    // synchronous MessageBoxW call returns.
     unsafe {
         let _ = MessageBoxW(
             None,

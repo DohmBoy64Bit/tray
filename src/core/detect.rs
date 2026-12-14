@@ -3,8 +3,7 @@
 
 use crate::core::cue::{self, CueSheet};
 use crate::core::iso;
-use crate::core::model::{ImageFormat, SectorLayout, ResolvedImage};
-use crate::core::util::file_stamp;
+use crate::core::model::{ImageFormat, ResolvedImage, SectorLayout};
 use anyhow::{Context, Result, bail};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -13,7 +12,7 @@ use std::path::{Path, PathBuf};
 const SCAN_CHUNK: usize = 16 * 1024 * 1024;
 const MAX_NEEDLE: usize = 5;
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct Probe {
     pub layout: SectorLayout,
     pub start: u64,
@@ -60,19 +59,16 @@ fn find_cue_for_data_file(data: &Path) -> Option<PathBuf> {
         if ext_lower(&p) != "cue" {
             continue;
         }
-        if let Ok(sheet) = cue::parse(&p) {
-            if sheet.tracks.iter().any(|t| {
-                t.file
+        if let Ok(sheet) = cue::parse(&p)
+            && sheet.tracks.iter().any(|track| {
+                track
+                    .file
                     .file_name()
-                    .map(|n| n.to_string_lossy().to_ascii_lowercase() == data_name)
+                    .map(|name| name.to_string_lossy().eq_ignore_ascii_case(&data_name))
                     .unwrap_or(false)
-                    || t.file
-                        .file_name()
-                        .map(|n| n.to_string_lossy().eq_ignore_ascii_case(&data_name))
-                        .unwrap_or(false)
-            }) {
-                return Some(p);
-            }
+            })
+        {
+            return Some(p);
         }
     }
     None
@@ -182,12 +178,15 @@ pub fn probe(path: &Path) -> Result<Option<Probe>> {
                         let Some(start) = abs.checked_sub(1 + user + 16 * ss) else {
                             continue;
                         };
-                        if start + 17 * ss > len {
+                        let Some(end) = start.checked_add(17 * ss) else {
+                            continue;
+                        };
+                        if end > len {
                             continue;
                         }
                         if let Some(meta) = iso::parse_at(&mut file, layout, start)? {
                             let available = (len - start) / ss;
-                            if meta.volume_space_sectors > available + 32 {
+                            if meta.volume_space_sectors > available.saturating_add(32) {
                                 continue;
                             }
                             let sectors = if meta.volume_space_sectors > 0 {
@@ -207,11 +206,20 @@ pub fn probe(path: &Path) -> Result<Option<Probe>> {
                         let Some(start) = abs.checked_sub(user + 16 * ss) else {
                             continue;
                         };
-                        if start + 17 * ss > len {
+                        let Some(end) = start.checked_add(17 * ss) else {
+                            continue;
+                        };
+                        if end > len {
                             continue;
                         }
+                        let Some(sector_start) = start
+                            .checked_add(16 * ss)
+                            .and_then(|value| value.checked_add(user))
+                        else {
+                            continue;
+                        };
                         let mut sector = [0u8; 2048];
-                        file.seek(SeekFrom::Start(start + 16 * ss + user))?;
+                        file.seek(SeekFrom::Start(sector_start))?;
                         if file.read_exact(&mut sector).is_ok()
                             && (&sector[..5] == b"BEA01" || &sector[1..6] == b"BEA01")
                         {
@@ -239,7 +247,7 @@ pub fn probe(path: &Path) -> Result<Option<Probe>> {
 
 fn resolve_cue(selected: &Path, sheet: &CueSheet) -> Result<ResolvedImage> {
     let mut first_data: Option<ResolvedImage> = None;
-    let tracks = sheet.tracks.len() as u32;
+    let tracks = u32::try_from(sheet.tracks.len()).context("cue sheet has too many tracks")?;
 
     for (idx, track) in sheet.tracks.iter().enumerate() {
         let Some(layout) = track.mode.layout() else {
@@ -249,14 +257,16 @@ fn resolve_cue(selected: &Path, sheet: &CueSheet) -> Result<ResolvedImage> {
         let Some(start_sector) = track.index01 else {
             continue;
         };
-        let start = start_sector * ss;
+        let Some(start) = start_sector.checked_mul(ss) else {
+            continue;
+        };
         let len = file_len(&track.file);
         if len <= start {
             continue;
         }
         let end = sheet
             .track_end_sector(idx)
-            .map(|s| s * ss)
+            .and_then(|sector| sector.checked_mul(ss))
             .unwrap_or(len)
             .min(len);
         if end <= start {
@@ -264,14 +274,13 @@ fn resolve_cue(selected: &Path, sheet: &CueSheet) -> Result<ResolvedImage> {
         }
         let available = (end - start) / ss;
         let mut file = File::open(&track.file)?;
-        let meta = iso::parse_at(&mut file, layout, start)?.or_else(|| {
-            iso::is_udf_at(&mut file, layout, start).then(|| iso::udf_meta(available))
-        });
+        let meta = iso::parse_at(&mut file, layout, start)?
+            .or_else(|| iso::is_udf_at(&mut file, layout, start).then(|| iso::udf_meta(available)));
 
         let sectors = if let Some(m) = &meta {
             if m.is_udf || m.volume_space_sectors == 0 {
                 available
-            } else if m.volume_space_sectors > available + 32 {
+            } else if m.volume_space_sectors > available.saturating_add(32) {
                 continue;
             } else {
                 m.volume_space_sectors.min(available)
@@ -307,7 +316,8 @@ fn resolve_cue(selected: &Path, sheet: &CueSheet) -> Result<ResolvedImage> {
 
 /// Resolve any supported image into a data track + ISO sector layout.
 pub fn resolve(path: &Path) -> Result<ResolvedImage> {
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let path =
+        std::path::absolute(path).with_context(|| format!("resolving path {}", path.display()))?;
     if !path.exists() {
         bail!("file not found: {}", path.display());
     }
@@ -339,14 +349,12 @@ pub fn resolve(path: &Path) -> Result<ResolvedImage> {
         return finish_probe(&path, &path, ImageFormat::Iso);
     }
     if ext == "bin" || ext == "img" {
-        if let Some(cue_path) = find_cue_for_data_file(&path) {
-            if let Ok(sheet) = cue::parse(&cue_path) {
-                if let Ok(image) = resolve_cue(&cue_path, &sheet) {
-                    if crate::core::util::same_path(&image.data_file, &path) {
-                        return Ok(image);
-                    }
-                }
-            }
+        if let Some(cue_path) = find_cue_for_data_file(&path)
+            && let Ok(sheet) = cue::parse(&cue_path)
+            && let Ok(image) = resolve_cue(&cue_path, &sheet)
+            && crate::core::paths::same_path(&image.data_file, &path)
+        {
+            return Ok(image);
         }
         let format = if ext == "img" {
             ImageFormat::Img
@@ -367,7 +375,6 @@ fn finish_probe(selected: &Path, data_file: &Path, format: ImageFormat) -> Resul
             data_file.display()
         )
     })?;
-    let (_, _) = file_stamp(data_file);
     Ok(ResolvedImage {
         selected: selected.to_path_buf(),
         data_file: data_file.to_path_buf(),
@@ -379,4 +386,55 @@ fn finish_probe(selected: &Path, data_file: &Path, format: ImageFormat) -> Resul
         source_bytes: file_len(data_file),
         meta: hit.meta,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn resolves_demo_cue() {
+        let image = resolve(&fixture("Demo Disc.cue")).unwrap();
+
+        assert_eq!(image.format, ImageFormat::BinCue);
+        assert_eq!(image.layout, SectorLayout::Mode1Raw);
+        assert_eq!(image.sectors, 28);
+        assert_eq!(image.volume_label(), "DEMO_DISC");
+        let meta = image.meta.unwrap();
+        assert_eq!(meta.root_dirs, ["DATA", "MEDIA"]);
+        assert_eq!(meta.root_files, ["README.TXT", "LICENSE.TXT", "DEMO.DAT"]);
+        assert_eq!(meta.root_entry_count, 5);
+    }
+
+    #[test]
+    fn resolves_demo_iso_without_conversion() {
+        let image = resolve(&fixture("Demo Disc.iso")).unwrap();
+
+        assert_eq!(image.format, ImageFormat::Iso);
+        assert_eq!(image.layout, SectorLayout::Iso2048);
+        assert_eq!(image.sectors, 28);
+        assert!(!image.needs_conversion());
+        assert_eq!(image.volume_label(), "DEMO_DISC");
+    }
+
+    #[test]
+    fn probes_raw_bin_without_cue() {
+        let dir = tempdir().unwrap();
+        let bin = dir.path().join("raw.bin");
+        std::fs::copy(fixture("Demo Disc.bin"), &bin).unwrap();
+
+        let image = resolve(&bin).unwrap();
+
+        assert_eq!(image.format, ImageFormat::Raw);
+        assert_eq!(image.layout, SectorLayout::Mode1Raw);
+        assert_eq!(image.sectors, 28);
+        assert_eq!(image.volume_label(), "DEMO_DISC");
+    }
 }

@@ -1,31 +1,55 @@
 //! Convert raw CD sector layouts into a plain 2048-byte-per-sector ISO that
 //! Windows' native virtual-disk engine can attach.
 
+use crate::core::format::now_unix;
 use crate::core::model::{ResolvedImage, SectorLayout};
 use crate::core::paths;
-use crate::core::util::{file_stamp, hash_path_key, now_unix};
 use anyhow::{Context, Result, bail};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::fs::File;
+use std::hash::{Hash, Hasher};
 use std::io::{BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 pub type ProgressFn<'a> = &'a mut dyn FnMut(u64, u64);
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ConvertResult {
     pub iso: PathBuf,
     pub converted: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize)]
 pub struct CacheEntry {
     pub source: PathBuf,
     pub selected: PathBuf,
     pub bytes: u64,
     pub layout: String,
     pub created_at: u64,
+}
+
+fn file_stamp(path: &Path) -> (u64, u64) {
+    match std::fs::metadata(path) {
+        Ok(metadata) => {
+            let modified = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos() as u64)
+                .unwrap_or(0);
+            (metadata.len(), modified)
+        }
+        Err(_) => (0, 0),
+    }
+}
+
+fn hash_path_key(parts: &[&str]) -> String {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for part in parts {
+        part.hash(&mut hasher);
+    }
+    format!("{:016x}", hasher.finish())
 }
 
 pub fn cache_key(image: &ResolvedImage) -> String {
@@ -36,9 +60,7 @@ pub fn cache_key(image: &ResolvedImage) -> String {
     let layout = image.layout.label();
     let modified = modified.to_string();
     let len = len.to_string();
-    hash_path_key(&[
-        &path, &len, &modified, &start, &sectors, layout,
-    ])
+    hash_path_key(&[&path, &len, &modified, &start, &sectors, layout])
 }
 
 pub fn cached_path(image: &ResolvedImage) -> PathBuf {
@@ -58,7 +80,7 @@ fn looks_like_real_iso(image: &ResolvedImage) -> bool {
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("iso"))
             .unwrap_or(false)
-        && image.data_file_size() >= image.sectors * 2048
+        && image.data_file_size() >= image.iso_bytes()
 }
 
 /// Ensure there is a mountable .iso for `image`, converting into the cache if
@@ -70,7 +92,10 @@ pub fn ensure_iso(image: &ResolvedImage, progress: ProgressFn<'_>) -> Result<Con
     if image.meta.is_none() {
         bail!("no ISO 9660 or UDF filesystem was found on this image");
     }
-    let expected = image.sectors * 2048;
+    let expected = image
+        .sectors
+        .checked_mul(2048)
+        .context("image size overflows the supported range")?;
 
     if looks_like_real_iso(image) {
         return Ok(ConvertResult {
@@ -82,13 +107,13 @@ pub fn ensure_iso(image: &ResolvedImage, progress: ProgressFn<'_>) -> Result<Con
     // A 2048-byte data track inside another container can be hard-linked into
     // the cache (same volume) or copied without sector surgery.
     let out = cached_path(image);
-    if let Ok(meta) = std::fs::metadata(&out) {
-        if meta.len() >= expected {
-            return Ok(ConvertResult {
-                iso: out,
-                converted: false,
-            });
-        }
+    if let Ok(meta) = std::fs::metadata(&out)
+        && meta.len() >= expected
+    {
+        return Ok(ConvertResult {
+            iso: out,
+            converted: false,
+        });
     }
 
     paths::ensure_dirs()?;
@@ -141,8 +166,7 @@ fn convert_to(
         );
     }
 
-    let out = File::create(out_path)
-        .with_context(|| format!("creating {}", out_path.display()))?;
+    let out = File::create(out_path).with_context(|| format!("creating {}", out_path.display()))?;
     out.set_len(expected)?;
     let mut writer = BufWriter::with_capacity(8 * 1024 * 1024, out);
 
@@ -185,7 +209,7 @@ fn convert_to(
     let file = writer
         .into_inner()
         .map_err(|e| anyhow::anyhow!("flushing cache file: {}", e))?;
-    file.sync_all().ok();
+    file.sync_all().context("syncing cache file")?;
     Ok(())
 }
 
@@ -227,4 +251,41 @@ pub fn clear_cache() -> Result<(u64, u64)> {
         }
     }
     Ok((files, bytes))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::detect;
+
+    fn fixture(name: &str) -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name)
+    }
+
+    #[test]
+    fn converts_demo_cue_byte_for_byte() {
+        let image = detect::resolve(&fixture("Demo Disc.cue")).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("demo-out.iso");
+
+        convert_to(&image, &out, image.iso_bytes(), &mut |_, _| {}).unwrap();
+
+        let expected = std::fs::read(fixture("Demo Disc.iso")).unwrap();
+        let actual = std::fs::read(&out).unwrap();
+        assert_eq!(actual, expected);
+    }
+
+    #[test]
+    fn rejects_truncated_source() {
+        let mut image = detect::resolve(&fixture("Demo Disc.cue")).unwrap();
+        image.sectors = 1000;
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("truncated.iso");
+
+        let err = convert_to(&image, &out, image.iso_bytes(), &mut |_, _| {}).unwrap_err();
+
+        assert!(err.to_string().contains("truncated"));
+    }
 }

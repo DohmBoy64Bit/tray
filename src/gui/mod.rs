@@ -4,11 +4,12 @@ mod widgets;
 
 use crate::core::model::{IsoMeta, MountRecord, ResolvedImage};
 use crate::core::mounts::MountStore;
-use crate::core::{convert, detect, library::Library, util};
+use crate::core::paths::same_path;
+use crate::core::{convert, detect, format, library::Library};
 use anyhow::Result;
 use eframe::egui::{
-    self, Align, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Pos2, Rect,
-    Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    self, Align, Align2, Color32, CornerRadius, CursorIcon, Id, Key, Layout, Pos2, Rect, Sense,
+    Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -54,13 +55,16 @@ pub fn run(screenshot: Option<PathBuf>) -> Result<()> {
         }),
     );
     res.map_err(|e| anyhow::anyhow!("could not start the graphical shell: {e}"))?;
-    if let Some(p) = print_path {
-        println!("screenshot saved: {}", p.display());
+    if let Some(path) = print_path {
+        if path.exists() {
+            println!("screenshot saved: {}", path.display());
+        } else {
+            anyhow::bail!("screenshot was not written: {}", path.display());
+        }
     }
     Ok(())
 }
 
-#[derive(Clone, Debug)]
 struct Entry {
     source: PathBuf,
     resolved: Option<ResolvedImage>,
@@ -71,7 +75,6 @@ struct Entry {
     in_library: bool,
 }
 
-#[derive(Clone, Debug)]
 struct MountedUi {
     drive: char,
     method: String,
@@ -96,13 +99,25 @@ impl Entry {
     fn display_title(&self) -> String {
         let full = self.title();
         let mut cut = full.len();
-        for needle in [" (Disc ", " (Disk ", " (CD ", " (USA)", " (Europe)", " (Japan)", " (En,"] {
+        for needle in [
+            " (Disc ",
+            " (Disk ",
+            " (CD ",
+            " (USA)",
+            " (Europe)",
+            " (Japan)",
+            " (En,",
+        ] {
             if let Some(i) = full.find(needle) {
                 cut = cut.min(i);
             }
         }
         let short = full[..cut].trim();
-        if short.is_empty() { full } else { short.to_string() }
+        if short.is_empty() {
+            full
+        } else {
+            short.to_string()
+        }
     }
 
     fn volume(&self) -> String {
@@ -235,7 +250,6 @@ enum Event {
         method: String,
     },
     Failed {
-        source: Option<PathBuf>,
         message: String,
     },
 }
@@ -283,7 +297,11 @@ impl TrayApp {
             screenshot_frame: 0,
             scroll_to_selected: false,
         };
-        if app.selected.map(|i| app.entries[i].is_mounted()).unwrap_or(false) {
+        if app
+            .selected
+            .map(|i| app.entries[i].is_mounted())
+            .unwrap_or(false)
+        {
             app.spin_speed = 2.8;
         }
         if app.entries.is_empty() {
@@ -326,22 +344,18 @@ impl TrayApp {
     }
 
     fn handle_events(&mut self, ctx: &egui::Context) {
-        loop {
-            let ev = match self.evt_rx.try_recv() {
-                Ok(ev) => ev,
-                Err(_) => break,
-            };
+        while let Ok(ev) = self.evt_rx.try_recv() {
             match ev {
                 Event::Progress {
                     source,
                     done,
                     total,
                 } => {
-                    if let Some(b) = &mut self.busy {
-                        if util::same_path(&b.source, &source) {
-                            b.done = done;
-                            b.total = total;
-                        }
+                    if let Some(b) = &mut self.busy
+                        && same_path(&b.source, &source)
+                    {
+                        b.done = done;
+                        b.total = total;
                     }
                 }
                 Event::Mounted {
@@ -353,18 +367,26 @@ impl TrayApp {
                     volume_label,
                     title,
                 } => {
-                    if let Some(entry) = self.entries.iter_mut().find(|e| util::same_path(&e.source, &source)) {
+                    if let Some(entry) = self
+                        .entries
+                        .iter_mut()
+                        .find(|e| same_path(&e.source, &source))
+                    {
                         entry.mount = Some(MountedUi {
                             drive,
                             method: method.clone(),
                             label: volume_label.clone(),
-                            since: util::now_unix(),
+                            since: format::now_unix(),
                             iso: iso.clone(),
                         });
-                        entry.last_mounted = Some(util::now_unix());
+                        entry.last_mounted = Some(format::now_unix());
                         entry.mount_count += 1;
                     }
-                    if let Some(idx) = self.entries.iter().position(|e| util::same_path(&e.source, &source)) {
+                    if let Some(idx) = self
+                        .entries
+                        .iter()
+                        .position(|e| same_path(&e.source, &source))
+                    {
                         self.selected = Some(idx);
                     }
 
@@ -374,7 +396,7 @@ impl TrayApp {
                         source: source.clone(),
                         title,
                         volume_label: volume_label.clone(),
-                        mounted_at: util::now_unix(),
+                        mounted_at: format::now_unix(),
                         method: method.clone(),
                     };
                     let mut store = MountStore::load();
@@ -401,7 +423,11 @@ impl TrayApp {
                     drive,
                     method,
                 } => {
-                    if let Some(entry) = self.entries.iter_mut().find(|e| util::same_path(&e.source, &source)) {
+                    if let Some(entry) = self
+                        .entries
+                        .iter_mut()
+                        .find(|e| same_path(&e.source, &source))
+                    {
                         entry.mount = None;
                     }
                     let mut store = MountStore::load();
@@ -410,8 +436,7 @@ impl TrayApp {
                     self.busy = None;
                     self.toast(format!("Ejected {drive}:  ({method})"), ToastKind::Success);
                 }
-                Event::Failed { source, message } => {
-                    let _ = source;
+                Event::Failed { message } => {
                     self.busy = None;
                     self.toast(message, ToastKind::Error);
                 }
@@ -513,7 +538,7 @@ impl TrayApp {
                     if let Some(idx) = self
                         .entries
                         .iter()
-                        .position(|e| util::same_path(&e.source, &source))
+                        .position(|e| same_path(&e.source, &source))
                     {
                         if !self.entries[idx].in_library {
                             self.entries[idx].in_library = true;
@@ -542,7 +567,10 @@ impl TrayApp {
                 }
                 Err(e) => {
                     self.toast(
-                        format!("{}: {e:#}", p.file_name().unwrap_or_default().to_string_lossy()),
+                        format!(
+                            "{}: {e:#}",
+                            p.file_name().unwrap_or_default().to_string_lossy()
+                        ),
                         ToastKind::Error,
                     );
                 }
@@ -559,7 +587,7 @@ impl TrayApp {
             self.selected = self
                 .entries
                 .iter()
-                .position(|e| util::same_path(&e.source, &source));
+                .position(|e| same_path(&e.source, &source));
         }
         let _ = lib.save();
         if added > 0 {
@@ -572,7 +600,12 @@ impl TrayApp {
     }
 
     fn remove_from_library(&mut self, idx: usize) {
-        if self.entries.get(idx).map(|e| e.is_mounted()).unwrap_or(false) {
+        if self
+            .entries
+            .get(idx)
+            .map(|e| e.is_mounted())
+            .unwrap_or(false)
+        {
             self.toast("Eject the disc before removing it.", ToastKind::Info);
             return;
         }
@@ -603,7 +636,10 @@ impl TrayApp {
             Action::AddFiles => {
                 if let Some(files) = rfd::FileDialog::new()
                     .set_title("Add disc images")
-                    .add_filter("Disc images", &["iso", "cue", "bin", "img", "mdf", "mds", "nrg", "ccd"])
+                    .add_filter(
+                        "Disc images",
+                        &["iso", "cue", "bin", "img", "mdf", "mds", "nrg", "ccd"],
+                    )
                     .pick_files()
                 {
                     self.add_paths(files, ctx);
@@ -670,21 +706,21 @@ impl TrayApp {
         let current_pos = self
             .selected
             .and_then(|s| filtered.iter().position(|&i| i == s));
-        if ctx.input(|i| i.key_pressed(Key::Enter)) {
-            if let Some(idx) = self.selected {
-                self.start_mount(idx, ctx);
-            }
+        if ctx.input(|i| i.key_pressed(Key::Enter))
+            && let Some(idx) = self.selected
+        {
+            self.start_mount(idx, ctx);
         }
-        if ctx.input(|i| i.key_pressed(Key::Space)) {
-            if let Some(entry) = self.selected_entry() {
-                if let Some(m) = &entry.mount {
-                    let (drive, iso) = (m.drive, m.iso.clone());
-                    if let Some(idx) = self.selected {
-                        self.start_eject(idx, drive, iso, ctx);
-                    }
-                } else if let Some(idx) = self.selected {
-                    self.start_mount(idx, ctx);
+        if ctx.input(|i| i.key_pressed(Key::Space))
+            && let Some(entry) = self.selected_entry()
+        {
+            if let Some(m) = &entry.mount {
+                let (drive, iso) = (m.drive, m.iso.clone());
+                if let Some(idx) = self.selected {
+                    self.start_eject(idx, drive, iso, ctx);
                 }
+            } else if let Some(idx) = self.selected {
+                self.start_mount(idx, ctx);
             }
         }
         if ctx.input(|i| i.key_pressed(Key::ArrowDown)) {
@@ -703,10 +739,10 @@ impl TrayApp {
             self.selected = Some(prev);
             self.scroll_to_selected = true;
         }
-        if ctx.input(|i| i.key_pressed(Key::Delete)) {
-            if let Some(idx) = self.selected {
-                self.remove_from_library(idx);
-            }
+        if ctx.input(|i| i.key_pressed(Key::Delete))
+            && let Some(idx) = self.selected
+        {
+            self.remove_from_library(idx);
         }
         if ctx.input(|i| i.key_pressed(Key::Escape)) && !self.search.is_empty() {
             self.apply(Action::ClearSearch, ctx);
@@ -730,7 +766,10 @@ impl TrayApp {
         let dt = ctx.input(|i| i.stable_dt).clamp(0.0, 0.05);
         let mounted = self
             .selected_entry()
-            .map(|e| e.is_mounted() || matches!(self.busy.as_ref().map(|b| &b.kind), Some(BusyKind::Mount)))
+            .map(|e| {
+                e.is_mounted()
+                    || matches!(self.busy.as_ref().map(|b| &b.kind), Some(BusyKind::Mount))
+            })
             .unwrap_or(false);
         let target = if mounted { 2.9 } else { 0.0 };
         let k = (dt * 3.2).min(1.0);
@@ -752,7 +791,7 @@ impl TrayApp {
             painter.rect_filled(
                 Rect::from_min_max(pos2(rect.left(), y0), pos2(rect.right(), y1)),
                 0,
-                theme::mix(Palette::bg_top, Palette::bg, t),
+                theme::mix(Palette::BG_TOP, Palette::BG, t),
             );
         }
         // Warm bias at the top of the chassis.
@@ -760,7 +799,7 @@ impl TrayApp {
             painter.circle_filled(
                 pos2(rect.center().x, rect.top() - 120.0),
                 520.0 - i as f32 * 46.0,
-                theme::alpha(Palette::amber, 1),
+                theme::alpha(Palette::AMBER, 1),
             );
         }
         painter.rect_stroke(
@@ -773,15 +812,27 @@ impl TrayApp {
 
     fn draw_titlebar(&mut self, ui: &Ui, rect: Rect) {
         let painter = ui.painter();
-        theme::hairline(painter, rect.left(), rect.right(), rect.bottom() - 0.5, Palette::line_soft);
+        theme::hairline(
+            painter,
+            rect.left(),
+            rect.right(),
+            rect.bottom() - 0.5,
+            Palette::LINE_SOFT,
+        );
 
-        theme::glow_dot(painter, pos2(rect.left() + 25.0, rect.center().y), 3.6, Palette::amber, 0.9);
+        theme::glow_dot(
+            painter,
+            pos2(rect.left() + 25.0, rect.center().y),
+            3.6,
+            Palette::AMBER,
+            0.9,
+        );
         theme::tracked(
             painter,
             pos2(rect.left() + 40.0, rect.top() + 13.0),
             "TRAY",
             theme::display(20.0),
-            Palette::text,
+            Palette::TEXT,
             2.2,
         );
         theme::tracked(
@@ -789,18 +840,22 @@ impl TrayApp {
             pos2(rect.left() + 41.0, rect.top() + 34.0),
             "DISC UTILITY",
             theme::mono(7.5),
-            Palette::faint,
+            Palette::FAINT,
             1.9,
         );
 
         // Slot readout, centered.
         let mounted = self.entries.iter().find_map(|e| e.mount.as_ref());
         let (left, right, tone) = if let Some(m) = mounted {
-            ("SLOT 01", format!("{}  ·  {}", format_drive(m.drive), m.label), Palette::amber)
+            (
+                "SLOT 01",
+                format!("{}  ·  {}", format_drive(m.drive), m.label),
+                Palette::AMBER,
+            )
         } else if self.busy.is_some() {
-            ("SLOT 01", "WORKING".to_string(), Palette::amber)
+            ("SLOT 01", "WORKING".to_string(), Palette::AMBER)
         } else {
-            ("SLOT 01", "READY".to_string(), Palette::green)
+            ("SLOT 01", "READY".to_string(), Palette::GREEN)
         };
         let cx = rect.center().x;
         theme::tracked(
@@ -808,7 +863,7 @@ impl TrayApp {
             pos2(cx - 88.0, rect.center().y - 5.0),
             left,
             theme::mono(8.0),
-            Palette::faint,
+            Palette::FAINT,
             1.6,
         );
         let w = theme::tracked_width(painter, &right, &theme::mono(8.0), 1.4);
@@ -821,15 +876,33 @@ impl TrayApp {
             1.4,
         );
         painter.circle_filled(pos2(cx + 10.0, rect.center().y - 1.0), 1.6, tone);
-        let _ = w;
-        theme::hairline(painter, cx - 150.0, cx - 96.0, rect.center().y - 1.0, Palette::line_soft);
-        theme::hairline(painter, cx + 22.0 + w + 10.0, cx + 170.0, rect.center().y - 1.0, Palette::line_soft);
+        theme::hairline(
+            painter,
+            cx - 150.0,
+            cx - 96.0,
+            rect.center().y - 1.0,
+            Palette::LINE_SOFT,
+        );
+        theme::hairline(
+            painter,
+            cx + 22.0 + w + 10.0,
+            cx + 170.0,
+            rect.center().y - 1.0,
+            Palette::LINE_SOFT,
+        );
 
         // Window controls.
-        let close_rect = Rect::from_min_size(pos2(rect.right() - 42.0, rect.top() + 12.0), vec2(30.0, 28.0));
-        let min_rect = Rect::from_min_size(pos2(rect.right() - 76.0, rect.top() + 12.0), vec2(30.0, 28.0));
+        let close_rect = Rect::from_min_size(
+            pos2(rect.right() - 42.0, rect.top() + 12.0),
+            vec2(30.0, 28.0),
+        );
+        let min_rect = Rect::from_min_size(
+            pos2(rect.right() - 76.0, rect.top() + 12.0),
+            vec2(30.0, 28.0),
+        );
         if widgets::window_control(ui, min_rect, false).clicked() {
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
         }
         if widgets::window_control(ui, close_rect, true).clicked() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -837,22 +910,24 @@ impl TrayApp {
 
         // Drag anywhere else on the bar, double-click to maximize.
         let drag_rect = Rect::from_min_max(rect.min, pos2(rect.right() - 92.0, rect.bottom()));
-        let resp = ui.interact(drag_rect, Id::unique("tray-title-drag"), Sense::click_and_drag());
+        let resp = ui.interact(
+            drag_rect,
+            Id::unique("tray-title-drag"),
+            Sense::click_and_drag(),
+        );
         if resp.drag_started() || resp.dragged() {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
         }
         if resp.double_clicked() {
             let max = ui.ctx().input(|i| i.viewport().maximized).unwrap_or(false);
-            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
         }
-        // Resize grip at the bottom right of the window.
-        let grip = Rect::from_min_size(pos2(rect.right() - 16.0, rect.bottom() - 16.0), vec2(16.0, 16.0));
-        let _ = grip;
     }
 
     fn draw_library(&mut self, ui: &mut Ui, rect: Rect) -> Option<Action> {
         let painter = ui.painter().clone();
-        theme::panel(&painter, rect, Palette::panel, Palette::line_soft, 16);
+        theme::panel(&painter, rect, Palette::PANEL, Palette::LINE_SOFT, 16);
         let inner = rect.shrink(14.0);
 
         let mut action = None;
@@ -861,7 +936,7 @@ impl TrayApp {
             pos2(inner.left() + 2.0, inner.top() + 3.0),
             "LIBRARY",
             theme::mono(9.0),
-            Palette::dim,
+            Palette::DIM,
             1.8,
         );
         let count = format!("{:02}", self.entries.len().min(99));
@@ -870,10 +945,16 @@ impl TrayApp {
             Align2::LEFT_TOP,
             count,
             theme::mono(9.0),
-            Palette::faint,
+            Palette::FAINT,
         );
-        let plus_rect = Rect::from_min_size(pos2(inner.right() - 28.0, inner.top() - 3.0), vec2(26.0, 26.0));
-        let folder_rect = Rect::from_min_size(pos2(inner.right() - 60.0, inner.top() - 3.0), vec2(26.0, 26.0));
+        let plus_rect = Rect::from_min_size(
+            pos2(inner.right() - 28.0, inner.top() - 3.0),
+            vec2(26.0, 26.0),
+        );
+        let folder_rect = Rect::from_min_size(
+            pos2(inner.right() - 60.0, inner.top() - 3.0),
+            vec2(26.0, 26.0),
+        );
         if widgets::icon_button(ui, plus_rect, "lib-add", Icon::Plus).clicked() {
             action = Some(Action::AddFiles);
         }
@@ -882,19 +963,30 @@ impl TrayApp {
         }
 
         // Search field.
-        let search_rect = Rect::from_min_size(pos2(inner.left(), inner.top() + 28.0), vec2(inner.width(), 34.0));
-        painter.rect_filled(search_rect, CornerRadius::same(9), Color32::from_rgb(11, 13, 16));
+        let search_rect = Rect::from_min_size(
+            pos2(inner.left(), inner.top() + 28.0),
+            vec2(inner.width(), 34.0),
+        );
+        painter.rect_filled(
+            search_rect,
+            CornerRadius::same(9),
+            Color32::from_rgb(11, 13, 16),
+        );
         painter.rect_stroke(
             search_rect,
             CornerRadius::same(9),
-            Stroke::new(1.0, Palette::line_soft),
+            Stroke::new(1.0, Palette::LINE_SOFT),
             StrokeKind::Inside,
         );
         theme::icon_search(
             &painter,
             pos2(search_rect.left() + 16.0, search_rect.center().y),
             14.0,
-            self.search_focus.then_some(Palette::amber).unwrap_or(Palette::faint),
+            if self.search_focus {
+                Palette::AMBER
+            } else {
+                Palette::FAINT
+            },
         );
         let edit_rect = Rect::from_min_max(
             pos2(search_rect.left() + 32.0, search_rect.top() + 7.0),
@@ -907,11 +999,11 @@ impl TrayApp {
                 .frame(egui::Frame::NONE)
                 .hint_text(
                     egui::RichText::new("Search discs")
-                        .color(Palette::faint)
+                        .color(Palette::FAINT)
                         .font(theme::body(12.0)),
                 )
                 .font(theme::body(12.5))
-                .text_color(Palette::text)
+                .text_color(Palette::TEXT)
                 .align(Align2::LEFT_CENTER),
         );
         self.search_focus = resp.has_focus();
@@ -919,7 +1011,7 @@ impl TrayApp {
             painter.rect_stroke(
                 search_rect,
                 CornerRadius::same(9),
-                Stroke::new(1.0, theme::alpha(Palette::amber, 95)),
+                Stroke::new(1.0, theme::alpha(Palette::AMBER, 95)),
                 StrokeKind::Inside,
             );
         }
@@ -931,13 +1023,16 @@ impl TrayApp {
             if widgets::icon_button(ui, clear, "search-clear", Icon::None).clicked() {
                 action = Some(Action::ClearSearch);
             }
-            theme::icon_close(&painter, clear.center(), 8.0, Palette::faint);
+            theme::icon_close(&painter, clear.center(), 8.0, Palette::FAINT);
         }
 
         // List.
         let list_top = search_rect.bottom() + 12.0;
         let list_bottom = inner.bottom() - 78.0;
-        let list_rect = Rect::from_min_max(pos2(inner.left(), list_top), pos2(inner.right(), list_bottom));
+        let list_rect = Rect::from_min_max(
+            pos2(inner.left(), list_top),
+            pos2(inner.right(), list_bottom),
+        );
         let filtered = self.filtered();
         if !filtered.is_empty()
             && self
@@ -949,14 +1044,14 @@ impl TrayApp {
         }
 
         if self.entries.is_empty() {
-            self.draw_empty_library(ui, list_rect, inner);
+            self.draw_empty_library(ui, list_rect);
         } else if filtered.is_empty() {
             painter.text(
                 list_rect.center(),
                 Align2::CENTER_CENTER,
                 "No matching discs",
                 theme::body(12.5),
-                Palette::faint,
+                Palette::FAINT,
             );
         } else {
             let mut clicked: Option<usize> = None;
@@ -989,9 +1084,7 @@ impl TrayApp {
                                 }
                                 resp.context_menu(|ui| {
                                     let mounted = entry.is_mounted();
-                                    if ui
-                                        .button(if mounted { "Eject" } else { "Mount" })
-                                        .clicked()
+                                    if ui.button(if mounted { "Eject" } else { "Mount" }).clicked()
                                     {
                                         menu_action = Some(Action::ToggleMount(idx));
                                         ui.close();
@@ -1047,12 +1140,12 @@ impl TrayApp {
                 inner.left(),
                 inner.right(),
                 inner.bottom() - 52.0,
-                Palette::line_soft,
+                Palette::LINE_SOFT,
             );
             let summary = format!(
                 "{} DISCS   ·   {}   ·   {} MOUNTED",
                 self.entries.len(),
-                util::fmt_bytes(total),
+                format::fmt_bytes(total),
                 mounted
             );
             theme::tracked(
@@ -1060,7 +1153,7 @@ impl TrayApp {
                 pos2(inner.left(), inner.bottom() - 68.0),
                 &summary,
                 theme::mono(7.2),
-                Palette::faint,
+                Palette::FAINT,
                 1.15,
             );
         }
@@ -1069,17 +1162,36 @@ impl TrayApp {
         let btn_y = inner.bottom() - 36.0;
         let half = (inner.width() - 8.0) * 0.5;
         let add_rect = Rect::from_min_size(pos2(inner.left(), btn_y), vec2(half, 36.0));
-        let scan_rect = Rect::from_min_size(pos2(inner.left() + half + 8.0, btn_y), vec2(half, 36.0));
-        if widgets::button(ui, add_rect, "Add disc", ButtonKind::Ghost, Icon::Plus, true).clicked() {
+        let scan_rect =
+            Rect::from_min_size(pos2(inner.left() + half + 8.0, btn_y), vec2(half, 36.0));
+        if widgets::button(
+            ui,
+            add_rect,
+            "Add disc",
+            ButtonKind::Ghost,
+            Icon::Plus,
+            true,
+        )
+        .clicked()
+        {
             action = Some(Action::AddFiles);
         }
-        if widgets::button(ui, scan_rect, "Scan folder", ButtonKind::Ghost, Icon::Folder, true).clicked() {
+        if widgets::button(
+            ui,
+            scan_rect,
+            "Scan folder",
+            ButtonKind::Ghost,
+            Icon::Folder,
+            true,
+        )
+        .clicked()
+        {
             action = Some(Action::ScanFolder);
         }
         action
     }
 
-    fn draw_empty_library(&self, ui: &Ui, list_rect: Rect, inner: Rect) {
+    fn draw_empty_library(&self, ui: &Ui, list_rect: Rect) {
         let p = ui.painter();
         let r = Rect::from_min_max(
             pos2(list_rect.left(), list_rect.top() + 8.0),
@@ -1089,7 +1201,7 @@ impl TrayApp {
         p.rect_stroke(
             r,
             CornerRadius::same(12),
-            Stroke::new(1.0, Palette::line_soft),
+            Stroke::new(1.0, Palette::LINE_SOFT),
             StrokeKind::Inside,
         );
         // dashed inner frame
@@ -1101,14 +1213,14 @@ impl TrayApp {
             Align2::CENTER_CENTER,
             "Drop a disc image",
             theme::semibold(14.5),
-            Palette::text,
+            Palette::TEXT,
         );
         p.text(
             pos2(c.x, c.y + 24.0),
             Align2::CENTER_CENTER,
             "or use Add disc below",
             theme::body(11.0),
-            Palette::dim,
+            Palette::DIM,
         );
         theme::tracked_centered(
             p,
@@ -1116,10 +1228,9 @@ impl TrayApp {
             c.y + 52.0,
             "ISO · BIN/CUE · IMG · CCD · MDF · NRG",
             theme::mono(7.5),
-            Palette::faint,
+            Palette::FAINT,
             1.0,
         );
-        let _ = inner;
     }
 
     fn draw_row(&self, ui: &Ui, rect: Rect, entry: &Entry, selected: bool, hovered: bool) {
@@ -1138,24 +1249,30 @@ impl TrayApp {
             Stroke::new(
                 1.0,
                 if selected {
-                    theme::alpha(Palette::amber, 70)
+                    theme::alpha(Palette::AMBER, 70)
                 } else {
-                    Palette::line_soft
+                    Palette::LINE_SOFT
                 },
             ),
             StrokeKind::Inside,
         );
         if selected {
             p.rect_filled(
-                Rect::from_min_size(pos2(rect.left() + 1.0, rect.center().y - 15.0), vec2(3.0, 30.0)),
+                Rect::from_min_size(
+                    pos2(rect.left() + 1.0, rect.center().y - 15.0),
+                    vec2(3.0, 30.0),
+                ),
                 CornerRadius::same(2),
-                Palette::amber,
+                Palette::AMBER,
             );
         } else if entry.is_mounted() {
             p.rect_filled(
-                Rect::from_min_size(pos2(rect.left() + 1.0, rect.center().y - 11.0), vec2(2.0, 22.0)),
+                Rect::from_min_size(
+                    pos2(rect.left() + 1.0, rect.center().y - 11.0),
+                    vec2(2.0, 22.0),
+                ),
                 CornerRadius::same(1),
-                theme::alpha(Palette::amber, 120),
+                theme::alpha(Palette::AMBER, 120),
             );
         }
 
@@ -1176,7 +1293,11 @@ impl TrayApp {
             Align2::LEFT_CENTER,
             title,
             theme::semibold(12.5),
-            if entry.error.is_some() { Palette::dim } else { Palette::text },
+            if entry.error.is_some() {
+                Palette::DIM
+            } else {
+                Palette::TEXT
+            },
         );
         let meta = if let Some(err) = &entry.error {
             format!("UNREADABLE · {}", err.lines().next().unwrap_or(""))
@@ -1184,7 +1305,7 @@ impl TrayApp {
             format!(
                 "{}  ·  {}  ·  {}",
                 entry.format(),
-                util::fmt_bytes(entry.size()),
+                format::fmt_bytes(entry.size()),
                 entry.tag()
             )
         };
@@ -1194,25 +1315,33 @@ impl TrayApp {
             Align2::LEFT_CENTER,
             meta,
             theme::mono(8.5),
-            if entry.error.is_some() { Palette::red } else { Palette::faint },
+            if entry.error.is_some() {
+                Palette::RED
+            } else {
+                Palette::FAINT
+            },
         );
 
-        if entry.is_mounted() {
-            let m = entry.mount.as_ref().unwrap();
+        if let Some(m) = &entry.mount {
             let drive = format_drive(m.drive);
             p.text(
                 pos2(rect.right() - 14.0, rect.center().y - 9.0),
                 Align2::RIGHT_CENTER,
                 drive,
                 theme::mono(12.0),
-                Palette::amber,
+                Palette::AMBER,
             );
             theme::tracked(
                 p,
-                pos2(rect.right() - 14.0 - theme::tracked_width(p, "MOUNTED", &theme::mono(6.8), 1.1), rect.center().y + 9.0),
+                pos2(
+                    rect.right()
+                        - 14.0
+                        - theme::tracked_width(p, "MOUNTED", &theme::mono(6.8), 1.1),
+                    rect.center().y + 9.0,
+                ),
                 "MOUNTED",
                 theme::mono(6.8),
-                Palette::faint,
+                Palette::FAINT,
                 1.1,
             );
         } else {
@@ -1226,16 +1355,27 @@ impl TrayApp {
             p.text(
                 pos2(rect.right() - 14.0, rect.center().y - 9.0),
                 Align2::RIGHT_CENTER,
-                if entry.error.is_some() { "ERR".to_string() } else { disc_no },
+                if entry.error.is_some() {
+                    "ERR".to_string()
+                } else {
+                    disc_no
+                },
                 theme::mono(10.0),
-                if entry.error.is_some() { Palette::red } else { Palette::dim },
+                if entry.error.is_some() {
+                    Palette::RED
+                } else {
+                    Palette::DIM
+                },
             );
             theme::tracked(
                 p,
-                pos2(rect.right() - 14.0 - theme::tracked_width(p, "READY", &theme::mono(6.8), 1.1), rect.center().y + 9.0),
+                pos2(
+                    rect.right() - 14.0 - theme::tracked_width(p, "READY", &theme::mono(6.8), 1.1),
+                    rect.center().y + 9.0,
+                ),
                 "READY",
                 theme::mono(6.8),
-                Palette::faint,
+                Palette::FAINT,
                 1.1,
             );
         }
@@ -1243,8 +1383,13 @@ impl TrayApp {
 
     fn draw_stage(&mut self, ui: &mut Ui, rect: Rect) -> Option<Action> {
         let painter = ui.painter();
-        theme::panel(painter, rect, Palette::stage, Palette::line_soft, 16);
-        theme::dot_grid(painter, rect.shrink(1.0), 22.0, Color32::from_white_alpha(5));
+        theme::panel(painter, rect, Palette::STAGE, Palette::LINE_SOFT, 16);
+        theme::dot_grid(
+            painter,
+            rect.shrink(1.0),
+            22.0,
+            Color32::from_white_alpha(5),
+        );
         let inner = rect.shrink(20.0);
 
         let mut action = None;
@@ -1261,17 +1406,15 @@ impl TrayApp {
             pos2(inner.left() + 2.0, inner.top() + 2.0),
             label,
             theme::mono(8.5),
-            Palette::dim,
+            Palette::DIM,
             1.8,
         );
         if let Some(entry) = selected {
             let chip_text = entry.format();
             let w = theme::tracked_width(painter, &chip_text, &theme::mono(8.0), 1.0) + 14.0;
-            let chip_rect = Rect::from_min_size(
-                pos2(inner.right() - w, inner.top() - 2.0),
-                vec2(w, 18.0),
-            );
-            widgets::tag(ui, chip_rect, &chip_text, Palette::amber);
+            let chip_rect =
+                Rect::from_min_size(pos2(inner.right() - w, inner.top() - 2.0), vec2(w, 18.0));
+            widgets::tag(ui, chip_rect, &chip_text, Palette::AMBER);
             if let Some(m) = &entry.mount {
                 let txt = format!("MOUNTED {}", format_drive(m.drive));
                 let w2 = theme::tracked_width(painter, &txt, &theme::mono(8.0), 1.0) + 14.0;
@@ -1279,7 +1422,7 @@ impl TrayApp {
                     pos2(chip_rect.left() - w2 - 6.0, inner.top() - 2.0),
                     vec2(w2, 18.0),
                 );
-                widgets::tag(ui, r2, &txt, Palette::green);
+                widgets::tag(ui, r2, &txt, Palette::GREEN);
             }
         }
 
@@ -1291,30 +1434,30 @@ impl TrayApp {
             let disc_c = pos2(inner.center().x, inner.top() + 42.0 + disc_r);
 
             // Ghost disc number behind the platter.
-            if let Some(num) = entry.tag().split_whitespace().last() {
-                if num.chars().all(|c| c.is_ascii_digit()) {
-                    let n = format!("{:0>2}", num);
-                    painter.text(
-                        pos2(inner.left() - 6.0, disc_c.y - disc_r * 0.55),
-                        Align2::LEFT_TOP,
-                        n,
-                        theme::display(124.0),
-                        Color32::from_white_alpha(5),
-                    );
-                }
+            if let Some(num) = entry.tag().split_whitespace().last()
+                && num.chars().all(|c| c.is_ascii_digit())
+            {
+                let n = format!("{:0>2}", num);
+                painter.text(
+                    pos2(inner.left() - 6.0, disc_c.y - disc_r * 0.55),
+                    Align2::LEFT_TOP,
+                    n,
+                    theme::display(124.0),
+                    Color32::from_white_alpha(5),
+                );
             }
 
             let disc_rect = Rect::from_center_size(disc_c, Vec2::splat(disc_r * 2.0 + 26.0));
             let resp = ui
                 .interact(disc_rect, Id::unique("tray-disc"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            if resp.clicked() {
-                if let Some(idx) = self.selected {
-                    action = Some(Action::ToggleMount(idx));
-                }
+            if resp.clicked()
+                && let Some(idx) = self.selected
+            {
+                action = Some(Action::ToggleMount(idx));
             }
             let progress = self.busy.as_ref().and_then(|b| {
-                if util::same_path(&b.source, &entry.source) && matches!(b.kind, BusyKind::Mount) {
+                if same_path(&b.source, &entry.source) && matches!(b.kind, BusyKind::Mount) {
                     if b.total > 0 {
                         Some(b.done as f32 / b.total as f32)
                     } else {
@@ -1341,9 +1484,12 @@ impl TrayApp {
             if entry.is_mounted() {
                 let a = self.angle;
                 painter.circle_filled(
-                    pos2(disc_c.x + a.cos() * disc_r * 1.02, disc_c.y + a.sin() * disc_r * 1.02),
+                    pos2(
+                        disc_c.x + a.cos() * disc_r * 1.02,
+                        disc_c.y + a.sin() * disc_r * 1.02,
+                    ),
                     1.8,
-                    theme::alpha(Palette::green, 170),
+                    theme::alpha(Palette::GREEN, 170),
                 );
             }
 
@@ -1357,14 +1503,14 @@ impl TrayApp {
                 Align2::CENTER_TOP,
                 title,
                 title_font,
-                Palette::text,
+                Palette::TEXT,
             );
             let sub = format!(
                 "{}  ·  {}  ·  {}  ·  {}",
                 entry.volume(),
                 entry.tag(),
                 entry.mode(),
-                util::fmt_bytes(entry.size())
+                format::fmt_bytes(entry.size())
             );
             let sub = theme::ellipsize(painter, &sub, &theme::mono(8.5), inner.width() - 30.0);
             theme::tracked_centered(
@@ -1373,7 +1519,7 @@ impl TrayApp {
                 title_y + 37.0,
                 &sub,
                 theme::mono(8.5),
-                Palette::dim,
+                Palette::DIM,
                 1.05,
             );
 
@@ -1384,7 +1530,7 @@ impl TrayApp {
                     Align2::CENTER_TOP,
                     err,
                     theme::body(10.5),
-                    Palette::red,
+                    Palette::RED,
                 );
             }
 
@@ -1400,18 +1546,19 @@ impl TrayApp {
                 vec2(secondary_w, 48.0),
             );
 
-            let busy_here = self
+            let busy = self
                 .busy
                 .as_ref()
-                .map(|b| util::same_path(&b.source, &entry.source))
-                .unwrap_or(false);
-            let (primary_label, primary_icon, enabled) = if busy_here {
-                let b = self.busy.as_ref().unwrap();
-                let label = match b.kind {
+                .filter(|busy| same_path(&busy.source, &entry.source));
+            let (primary_label, primary_icon, enabled) = if let Some(busy) = busy {
+                let label = match busy.kind {
                     BusyKind::Eject => "Ejecting…".to_string(),
                     BusyKind::Mount => {
-                        if b.total > 0 && b.done < b.total {
-                            format!("Preparing {:>3.0}%", (b.done as f32 / b.total as f32) * 100.0)
+                        if busy.total > 0 && busy.done < busy.total {
+                            format!(
+                                "Preparing {:>3.0}%",
+                                (busy.done as f32 / busy.total as f32) * 100.0
+                            )
                         } else {
                             "Mounting…".to_string()
                         }
@@ -1434,10 +1581,9 @@ impl TrayApp {
                 enabled,
             )
             .clicked()
+                && let Some(idx) = self.selected
             {
-                if let Some(idx) = self.selected {
-                    action = Some(Action::ToggleMount(idx));
-                }
+                action = Some(Action::ToggleMount(idx));
             }
 
             let (sec_label, sec_icon) = if entry.is_mounted() {
@@ -1451,30 +1597,27 @@ impl TrayApp {
                 sec_label,
                 ButtonKind::Ghost,
                 sec_icon,
-                !busy_here,
+                busy.is_none(),
             )
             .clicked()
+                && let Some(idx) = self.selected
             {
-                if let Some(idx) = self.selected {
-                    action = Some(if entry.is_mounted() {
-                        Action::OpenDrive(idx)
-                    } else {
-                        Action::Reveal(idx)
-                    });
-                }
+                action = Some(if entry.is_mounted() {
+                    Action::OpenDrive(idx)
+                } else {
+                    Action::Reveal(idx)
+                });
             }
 
             let hint_y = btn_y + 58.0;
             let key_w = 34.0;
-            let key_rect = Rect::from_min_size(
-                pos2(inner.center().x - 52.0, hint_y),
-                vec2(key_w, 17.0),
-            );
-            painter.rect_filled(key_rect, CornerRadius::same(4), Palette::panel_hi);
+            let key_rect =
+                Rect::from_min_size(pos2(inner.center().x - 52.0, hint_y), vec2(key_w, 17.0));
+            painter.rect_filled(key_rect, CornerRadius::same(4), Palette::PANEL_HI);
             painter.rect_stroke(
                 key_rect,
                 CornerRadius::same(4),
-                Stroke::new(1.0, Palette::line_soft),
+                Stroke::new(1.0, Palette::LINE_SOFT),
                 StrokeKind::Inside,
             );
             painter.text(
@@ -1482,40 +1625,50 @@ impl TrayApp {
                 Align2::CENTER_CENTER,
                 "ENTER",
                 theme::mono(6.8),
-                Palette::faint,
+                Palette::FAINT,
             );
             painter.text(
                 pos2(key_rect.right() + 7.0, key_rect.center().y),
                 Align2::LEFT_CENTER,
-                if entry.is_mounted() { "to eject" } else { "to mount" },
+                if entry.is_mounted() {
+                    "to eject"
+                } else {
+                    "to mount"
+                },
                 theme::body(9.5),
-                Palette::faint,
+                Palette::FAINT,
             );
 
             // Tray slot detail near the bottom.
             let slot_y = inner.bottom() - 6.0;
-            draw_slot(painter, inner, slot_y, entry.is_mounted(), self.busy.is_some());
+            draw_slot(
+                painter,
+                inner,
+                slot_y,
+                entry.is_mounted(),
+                self.busy.is_some(),
+            );
         } else {
             let c = inner.center();
             let r = 120.0;
             painter.circle_filled(c, r, Color32::from_rgb(14, 16, 19));
-            painter.circle_stroke(c, r, Stroke::new(1.0, Palette::line_soft));
+            painter.circle_stroke(c, r, Stroke::new(1.0, Palette::LINE_SOFT));
             painter.circle_stroke(c, r * 0.72, Stroke::new(0.7, Color32::from_white_alpha(8)));
             painter.circle_stroke(c, r * 0.45, Stroke::new(0.7, Color32::from_white_alpha(8)));
-            painter.circle_filled(c, r * 0.12, Palette::bg);
+            painter.circle_filled(c, r * 0.12, Palette::BG);
             painter.text(
                 pos2(c.x, c.y + r + 30.0),
                 Align2::CENTER_TOP,
                 "No disc selected",
                 theme::display(24.0),
-                Palette::dim,
+                Palette::DIM,
             );
             painter.text(
                 pos2(c.x, c.y + r + 60.0),
                 Align2::CENTER_TOP,
                 "Pick a disc from the library, or drop one anywhere.",
                 theme::body(11.0),
-                Palette::faint,
+                Palette::FAINT,
             );
             draw_slot(painter, inner, inner.bottom() - 6.0, false, false);
         }
@@ -1524,7 +1677,7 @@ impl TrayApp {
 
     fn draw_details(&self, ui: &Ui, rect: Rect) -> Option<Action> {
         let painter = ui.painter();
-        theme::panel(painter, rect, Palette::panel, Palette::line_soft, 16);
+        theme::panel(painter, rect, Palette::PANEL, Palette::LINE_SOFT, 16);
         let inner = rect.shrink(14.0);
         let mut action = None;
 
@@ -1533,7 +1686,7 @@ impl TrayApp {
             pos2(inner.left() + 2.0, inner.top() + 3.0),
             "DISC DATA",
             theme::mono(9.0),
-            Palette::dim,
+            Palette::DIM,
             1.8,
         );
         let ro = "READ ONLY";
@@ -1542,7 +1695,7 @@ impl TrayApp {
             ui,
             Rect::from_min_size(pos2(inner.right() - w, inner.top() - 2.0), vec2(w, 16.0)),
             ro,
-            Palette::faint,
+            Palette::FAINT,
         );
 
         let Some(entry) = self.selected_entry() else {
@@ -1551,7 +1704,7 @@ impl TrayApp {
                 Align2::LEFT_TOP,
                 "Nothing selected.",
                 theme::body(12.0),
-                Palette::faint,
+                Palette::FAINT,
             );
             return None;
         };
@@ -1563,23 +1716,23 @@ impl TrayApp {
             pos2(inner.left() + 2.0, hero_y - 21.0),
             "MOUNT POINT",
             theme::mono(6.8),
-            Palette::faint,
+            Palette::FAINT,
             1.3,
         );
         let slot = Rect::from_min_size(pos2(inner.left() - 6.0, hero_y - 7.0), vec2(108.0, 62.0));
         if entry.is_mounted() {
-            painter.rect_filled(slot, CornerRadius::same(9), theme::alpha(Palette::amber, 8));
+            painter.rect_filled(slot, CornerRadius::same(9), theme::alpha(Palette::AMBER, 8));
             painter.rect_stroke(
                 slot,
                 CornerRadius::same(9),
-                Stroke::new(1.0, theme::alpha(Palette::amber, 55)),
+                Stroke::new(1.0, theme::alpha(Palette::AMBER, 55)),
                 StrokeKind::Inside,
             );
         } else {
             painter.rect_stroke(
                 slot,
                 CornerRadius::same(9),
-                Stroke::new(1.0, Palette::line_soft),
+                Stroke::new(1.0, Palette::LINE_SOFT),
                 StrokeKind::Inside,
             );
         }
@@ -1589,13 +1742,13 @@ impl TrayApp {
                 Align2::LEFT_TOP,
                 format_drive(m.drive),
                 theme::mono(46.0),
-                Palette::amber_hi,
+                Palette::AMBER_HI,
             );
             theme::glow_dot(
                 painter,
                 pos2(inner.left() + 7.0, hero_y + 72.0),
                 2.4,
-                Palette::green,
+                Palette::GREEN,
                 0.8,
             );
             theme::tracked(
@@ -1603,16 +1756,16 @@ impl TrayApp {
                 pos2(inner.left() + 17.0, hero_y + 67.0),
                 &format!("MOUNTED  ·  {}", m.method.to_uppercase()),
                 theme::mono(7.5),
-                Palette::green,
+                Palette::GREEN,
                 1.35,
             );
-            let since = util::fmt_age(m.since);
+            let since = format::fmt_age(m.since);
             painter.text(
                 pos2(inner.right(), hero_y + 20.0),
                 Align2::RIGHT_TOP,
                 since,
                 theme::mono(8.5),
-                Palette::faint,
+                Palette::FAINT,
             );
         } else {
             painter.text(
@@ -1620,18 +1773,24 @@ impl TrayApp {
                 Align2::CENTER_CENTER,
                 "—",
                 theme::mono(30.0),
-                Palette::faint,
+                Palette::FAINT,
             );
             theme::tracked(
                 painter,
                 pos2(inner.left() + 3.0, hero_y + 67.0),
                 "NOT IN THE TRAY",
                 theme::mono(7.5),
-                Palette::faint,
+                Palette::FAINT,
                 1.35,
             );
         }
-        theme::hairline(painter, inner.left(), inner.right(), hero_y + 90.0, Palette::line_soft);
+        theme::hairline(
+            painter,
+            inner.left(),
+            inner.right(),
+            hero_y + 90.0,
+            Palette::LINE_SOFT,
+        );
 
         // Serial plate.
         let mut y = hero_y + 102.0;
@@ -1641,7 +1800,7 @@ impl TrayApp {
                 pos2(inner.left(), y),
                 label,
                 theme::mono(7.0),
-                Palette::faint,
+                Palette::FAINT,
                 1.3,
             );
             let v = theme::ellipsize(painter, &value, &theme::mono(10.0), inner.width() - 96.0);
@@ -1654,70 +1813,115 @@ impl TrayApp {
             );
         };
 
-        row("VOLUME", entry.volume(), Palette::text, y, painter);
+        row("VOLUME", entry.volume(), Palette::TEXT, y, painter);
         y += 26.0;
-        row("FORMAT", entry.format(), Palette::text, y, painter);
+        row("FORMAT", entry.format(), Palette::TEXT, y, painter);
         y += 26.0;
-        row("SECTOR", entry.mode(), Palette::dim, y, painter);
+        row("SECTOR", entry.mode(), Palette::DIM, y, painter);
         y += 26.0;
-        row("TRACKS", entry.resolved.as_ref().map(|r| r.track_count.to_string()).unwrap_or_else(|| "—".into()), Palette::dim, y, painter);
+        row(
+            "TRACKS",
+            entry
+                .resolved
+                .as_ref()
+                .map(|r| r.track_count.to_string())
+                .unwrap_or_else(|| "—".into()),
+            Palette::DIM,
+            y,
+            painter,
+        );
         y += 26.0;
-        row("DISC SIZE", util::fmt_bytes(entry.size()), Palette::text, y, painter);
+        row(
+            "DISC SIZE",
+            format::fmt_bytes(entry.size()),
+            Palette::TEXT,
+            y,
+            painter,
+        );
         y += 26.0;
         let fs = entry
             .meta()
-            .map(|m| if m.is_udf { "UDF".to_string() } else { "ISO 9660".to_string() })
+            .map(|m| {
+                if m.is_udf {
+                    "UDF".to_string()
+                } else {
+                    "ISO 9660".to_string()
+                }
+            })
             .unwrap_or_else(|| "—".into());
-        row("FILESYSTEM", fs, Palette::dim, y, painter);
+        row("FILESYSTEM", fs, Palette::DIM, y, painter);
         y += 26.0;
         let cache = if entry.needs_conversion() {
-            ("CONVERTED", Palette::amber)
+            ("CONVERTED", Palette::AMBER)
         } else {
-            ("DIRECT", Palette::green)
+            ("DIRECT", Palette::GREEN)
         };
         row("CACHE", cache.0.into(), cache.1, y, painter);
         y += 26.0;
         let last = entry
             .last_mounted
             .or_else(|| entry.mount.as_ref().map(|m| m.since))
-            .map(util::fmt_age)
+            .map(format::fmt_age)
             .unwrap_or_else(|| "—".into());
-        row("LAST MOUNT", last, Palette::dim, y, painter);
+        row("LAST MOUNT", last, Palette::DIM, y, painter);
 
         if inner.height() > 610.0 {
             y += 26.0;
-            row("SECTORS", util::fmt_count(entry.sectors()), Palette::dim, y, painter);
+            row(
+                "SECTORS",
+                format::fmt_count(entry.sectors()),
+                Palette::DIM,
+                y,
+                painter,
+            );
             y += 26.0;
             let boot = entry
                 .meta()
                 .map(|m| if m.bootable { "YES" } else { "NO" })
                 .unwrap_or("—");
-            row("BOOTABLE", boot.into(), Palette::dim, y, painter);
+            row("BOOTABLE", boot.into(), Palette::DIM, y, painter);
             y += 26.0;
-            row("MOUNTS", entry.mount_count.to_string(), Palette::dim, y, painter);
+            row(
+                "MOUNTS",
+                entry.mount_count.to_string(),
+                Palette::DIM,
+                y,
+                painter,
+            );
         }
 
         y += 34.0;
-        theme::hairline(painter, inner.left(), inner.right(), y - 14.0, Palette::line_soft);
+        theme::hairline(
+            painter,
+            inner.left(),
+            inner.right(),
+            y - 14.0,
+            Palette::LINE_SOFT,
+        );
         theme::tracked(
             painter,
             pos2(inner.left(), y),
             "ROOT",
             theme::mono(7.0),
-            Palette::faint,
+            Palette::FAINT,
             1.3,
         );
-        let (dirs, files, total) = entry
+        let dirs: &[String] = entry
             .meta()
-            .map(|m| (m.root_dirs.clone(), m.root_files.clone(), m.root_entry_count))
-            .unwrap_or_default();
+            .map(|meta| meta.root_dirs.as_slice())
+            .unwrap_or(&[]);
+        let files: &[String] = entry
+            .meta()
+            .map(|meta| meta.root_files.as_slice())
+            .unwrap_or(&[]);
+        let total = entry.meta().map(|meta| meta.root_entry_count).unwrap_or(0);
         let count_text = format!("{total} ITEMS");
         painter.text(
             pos2(inner.right(), y - 1.0),
             Align2::RIGHT_TOP,
             count_text,
             theme::mono(7.5),
-            Palette::faint,
+            Palette::FAINT,
         );
         y += 18.0;
         if dirs.is_empty() && files.is_empty() {
@@ -1726,7 +1930,7 @@ impl TrayApp {
                 Align2::LEFT_TOP,
                 "No directory listing available.",
                 theme::body(10.0),
-                Palette::faint,
+                Palette::FAINT,
             );
         } else {
             let mut chips: Vec<(String, bool)> = Vec::new();
@@ -1756,9 +1960,9 @@ impl TrayApp {
                     cr,
                     CornerRadius::same(4),
                     if is_dir {
-                        theme::alpha(Palette::amber, 18)
+                        theme::alpha(Palette::AMBER, 18)
                     } else {
-                        Palette::panel_hi
+                        Palette::PANEL_HI
                     },
                 );
                 painter.text(
@@ -1766,7 +1970,7 @@ impl TrayApp {
                     Align2::CENTER_CENTER,
                     name,
                     theme::mono(8.0),
-                    if is_dir { Palette::amber } else { Palette::dim },
+                    if is_dir { Palette::AMBER } else { Palette::DIM },
                 );
                 cx += w + 5.0;
                 shown += 1;
@@ -1779,26 +1983,32 @@ impl TrayApp {
                     cy += row_h + 4.0;
                 }
                 let cr = Rect::from_min_size(pos2(cx, cy), vec2(w, row_h));
-                painter.rect_filled(cr, CornerRadius::same(4), Palette::panel_hi);
+                painter.rect_filled(cr, CornerRadius::same(4), Palette::PANEL_HI);
                 painter.text(
                     cr.center(),
                     Align2::CENTER_CENTER,
                     extra,
                     theme::mono(8.0),
-                    Palette::faint,
+                    Palette::FAINT,
                 );
             }
         }
 
         // Path plate at the bottom.
         let path_y = inner.bottom() - 53.0;
-        theme::hairline(painter, inner.left(), inner.right(), path_y - 12.0, Palette::line_soft);
+        theme::hairline(
+            painter,
+            inner.left(),
+            inner.right(),
+            path_y - 12.0,
+            Palette::LINE_SOFT,
+        );
         theme::tracked(
             painter,
             pos2(inner.left(), path_y),
             "SOURCE",
             theme::mono(7.0),
-            Palette::faint,
+            Palette::FAINT,
             1.3,
         );
         let full_path = entry.source.to_string_lossy().to_string();
@@ -1813,10 +2023,22 @@ impl TrayApp {
             Align2::LEFT_TOP,
             line1,
             theme::mono(8.0),
-            Palette::dim,
+            Palette::DIM,
         );
-        let copy_rect = Rect::from_min_size(pos2(inner.right() - 74.0, inner.bottom() - 22.0), vec2(74.0, 20.0));
-        if widgets::button(ui, copy_rect, "Copy path", ButtonKind::Quiet, Icon::None, true).clicked() {
+        let copy_rect = Rect::from_min_size(
+            pos2(inner.right() - 74.0, inner.bottom() - 22.0),
+            vec2(74.0, 20.0),
+        );
+        if widgets::button(
+            ui,
+            copy_rect,
+            "Copy path",
+            ButtonKind::Quiet,
+            Icon::None,
+            true,
+        )
+        .clicked()
+        {
             action = Some(Action::CopyPath(full_path));
         }
 
@@ -1825,22 +2047,36 @@ impl TrayApp {
 
     fn draw_status(&self, ui: &Ui, rect: Rect) {
         let painter = ui.painter();
-        theme::hairline(painter, rect.left() + 2.0, rect.right() - 2.0, rect.top(), Palette::line_soft);
+        theme::hairline(
+            painter,
+            rect.left() + 2.0,
+            rect.right() - 2.0,
+            rect.top(),
+            Palette::LINE_SOFT,
+        );
         let cy = rect.center().y;
         let busy = self.busy.is_some();
         let mounted = self.entries.iter().filter(|e| e.is_mounted()).count();
-        let (tone, text) = if busy {
-            let b = self.busy.as_ref().unwrap();
-            let t = if b.total > 0 && b.done < b.total {
-                format!("WORKING  ·  {:.0}%", (b.done as f32 / b.total as f32) * 100.0)
+        let (tone, text) = if let Some(busy) = &self.busy {
+            let t = if busy.total > 0 && busy.done < busy.total {
+                format!(
+                    "WORKING  ·  {:.0}%",
+                    (busy.done as f32 / busy.total as f32) * 100.0
+                )
             } else {
                 "WORKING".to_string()
             };
-            (Palette::amber, t)
+            (Palette::AMBER, t)
         } else if mounted > 0 {
-            (Palette::amber, format!("MOUNTED  ·  {mounted} DISC{}", if mounted == 1 { "" } else { "S" }))
+            (
+                Palette::AMBER,
+                format!(
+                    "MOUNTED  ·  {mounted} DISC{}",
+                    if mounted == 1 { "" } else { "S" }
+                ),
+            )
         } else {
-            (Palette::green, "READY".to_string())
+            (Palette::GREEN, "READY".to_string())
         };
         theme::glow_dot(
             painter,
@@ -1865,18 +2101,18 @@ impl TrayApp {
             pos2(rect.center().x - hw * 0.5, cy - 3.8),
             hints,
             theme::mono(7.5),
-            Palette::faint,
+            Palette::FAINT,
             1.1,
         );
 
-        let cache = format!("CACHE  {}", util::fmt_bytes(self.cache_bytes));
+        let cache = format!("CACHE  {}", format::fmt_bytes(self.cache_bytes));
         let cw = theme::tracked_width(painter, &cache, &theme::mono(7.0), 1.2);
         theme::tracked(
             painter,
             pos2(rect.right() - cw - 44.0, cy - 3.5),
             &cache,
             theme::mono(7.0),
-            Palette::faint,
+            Palette::FAINT,
             1.2,
         );
         painter.text(
@@ -1884,7 +2120,7 @@ impl TrayApp {
             Align2::RIGHT_CENTER,
             "v0.1",
             theme::mono(7.5),
-            Palette::faint,
+            Palette::FAINT,
         );
     }
 
@@ -1904,9 +2140,9 @@ impl TrayApp {
             1.0
         };
         let tone = match toast.kind {
-            ToastKind::Success => Palette::green,
-            ToastKind::Error => Palette::red,
-            ToastKind::Info => Palette::amber,
+            ToastKind::Success => Palette::GREEN,
+            ToastKind::Error => Palette::RED,
+            ToastKind::Info => Palette::AMBER,
         };
         let painter = ui.painter();
         let font = theme::body(11.5);
@@ -1914,7 +2150,7 @@ impl TrayApp {
         let galley = painter.layout(
             toast.text.clone(),
             font.clone(),
-            theme::alpha(Palette::text, (255.0 * fade) as u8),
+            theme::alpha(Palette::TEXT, (255.0 * fade) as u8),
             max_w,
         );
         let pad = vec2(18.0, 11.0);
@@ -1947,18 +2183,15 @@ impl TrayApp {
         painter.galley(
             pos2(r.left() + pad.x + icon_w, r.top() + pad.y),
             galley,
-            Palette::text,
+            Palette::TEXT,
         );
-        if toast.kind == ToastKind::Error {
-            let click = ui.interact(r, Id::unique("tray-toast"), Sense::click());
-            if click.clicked() {
-                let _ = &self.toast;
-            }
-        }
     }
 
     fn draw_resize_grip(&self, ui: &Ui, full: Rect) {
-        let grip = Rect::from_min_size(pos2(full.right() - 18.0, full.bottom() - 18.0), vec2(18.0, 18.0));
+        let grip = Rect::from_min_size(
+            pos2(full.right() - 18.0, full.bottom() - 18.0),
+            vec2(18.0, 18.0),
+        );
         let resp = ui.interact(grip, Id::unique("tray-resize"), Sense::drag());
         let p = ui.painter();
         for i in 0..3 {
@@ -1968,12 +2201,21 @@ impl TrayApp {
                     pos2(grip.right() - 3.0 - o, grip.bottom() - 2.0),
                     pos2(grip.right() - 2.0, grip.bottom() - 3.0 - o),
                 ],
-                Stroke::new(1.0, if resp.hovered() { Palette::dim } else { Palette::faint }),
+                Stroke::new(
+                    1.0,
+                    if resp.hovered() {
+                        Palette::DIM
+                    } else {
+                        Palette::FAINT
+                    },
+                ),
             );
         }
         if resp.drag_started() {
             ui.ctx()
-                .send_viewport_cmd(egui::ViewportCommand::BeginResize(egui::ResizeDirection::SouthEast));
+                .send_viewport_cmd(egui::ViewportCommand::BeginResize(
+                    egui::ResizeDirection::SouthEast,
+                ));
         }
     }
 
@@ -1985,14 +2227,20 @@ impl TrayApp {
         let p = ui.painter();
         p.rect_filled(full, CornerRadius::same(0), Color32::from_black_alpha(150));
         let r = full.shrink(26.0);
-        p.rect_filled(r, CornerRadius::same(16), theme::alpha(Palette::panel, 235));
+        p.rect_filled(r, CornerRadius::same(16), theme::alpha(Palette::PANEL, 235));
         p.rect_stroke(
             r,
             CornerRadius::same(16),
-            Stroke::new(1.2, Palette::amber),
+            Stroke::new(1.2, Palette::AMBER),
             StrokeKind::Inside,
         );
-        dashed_rect(p, r.shrink(10.0), 9.0, 7.0, theme::alpha(Palette::amber, 70));
+        dashed_rect(
+            p,
+            r.shrink(10.0),
+            9.0,
+            7.0,
+            theme::alpha(Palette::AMBER, 70),
+        );
         let c = r.center();
         widgets::mini_disc(p, pos2(c.x, c.y - 44.0), 28.0, false, true);
         p.text(
@@ -2000,7 +2248,7 @@ impl TrayApp {
             Align2::CENTER_CENTER,
             "DROP TO ADD DISC",
             theme::display(26.0),
-            Palette::text,
+            Palette::TEXT,
         );
         theme::tracked_centered(
             p,
@@ -2008,7 +2256,7 @@ impl TrayApp {
             c.y + 34.0,
             "ISO · BIN/CUE · IMG · CCD · MDF/MDS · NRG",
             theme::mono(8.5),
-            Palette::dim,
+            Palette::DIM,
             1.2,
         );
     }
@@ -2026,15 +2274,18 @@ impl TrayApp {
             if let Some(parent) = path.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
+            let _ = std::fs::remove_file(&path);
             let ctx2 = ctx.clone();
             ctx.request_screenshot(move |image| {
-                let _ = image::save_buffer(
+                if let Err(err) = image::save_buffer(
                     &path,
                     image.as_raw(),
                     image.width() as u32,
                     image.height() as u32,
                     image::ColorType::Rgba8,
-                );
+                ) {
+                    eprintln!("failed to save screenshot {}: {err}", path.display());
+                }
                 ctx2.send_viewport_cmd(egui::ViewportCommand::Close);
             });
         }
@@ -2062,10 +2313,7 @@ impl eframe::App for TrayApp {
         let title_rect = Rect::from_min_size(full.min, vec2(full.width(), TITLE_H));
         self.draw_titlebar(ui, title_rect);
 
-        let status_rect = Rect::from_min_max(
-            pos2(full.left(), full.bottom() - STATUS_H),
-            full.max,
-        );
+        let status_rect = Rect::from_min_max(pos2(full.left(), full.bottom() - STATUS_H), full.max);
         let body = Rect::from_min_max(
             pos2(full.left() + 16.0, title_rect.bottom() + 10.0),
             pos2(full.right() - 16.0, status_rect.top() - 10.0),
@@ -2074,8 +2322,10 @@ impl eframe::App for TrayApp {
         let left_w = if compact { 300.0 } else { 328.0 };
         let right_w = if compact { 272.0 } else { 300.0 };
         let left_rect = Rect::from_min_size(body.min, vec2(left_w, body.height()));
-        let right_rect =
-            Rect::from_min_size(pos2(body.right() - right_w, body.top()), vec2(right_w, body.height()));
+        let right_rect = Rect::from_min_size(
+            pos2(body.right() - right_w, body.top()),
+            vec2(right_w, body.height()),
+        );
         let stage_rect = Rect::from_min_max(
             pos2(left_rect.right() + GAP, body.top()),
             pos2(right_rect.left() - GAP, body.bottom()),
@@ -2140,20 +2390,51 @@ fn dashed_line(p: &egui::Painter, a: Pos2, b: Pos2, dash: f32, gap: f32, stroke:
 
 fn dashed_rect(p: &egui::Painter, r: Rect, dash: f32, gap: f32, color: Color32) {
     let stroke = Stroke::new(1.0, color);
-    dashed_line(p, pos2(r.left(), r.top()), pos2(r.right(), r.top()), dash, gap, stroke);
-    dashed_line(p, pos2(r.right(), r.top()), pos2(r.right(), r.bottom()), dash, gap, stroke);
-    dashed_line(p, pos2(r.right(), r.bottom()), pos2(r.left(), r.bottom()), dash, gap, stroke);
-    dashed_line(p, pos2(r.left(), r.bottom()), pos2(r.left(), r.top()), dash, gap, stroke);
+    dashed_line(
+        p,
+        pos2(r.left(), r.top()),
+        pos2(r.right(), r.top()),
+        dash,
+        gap,
+        stroke,
+    );
+    dashed_line(
+        p,
+        pos2(r.right(), r.top()),
+        pos2(r.right(), r.bottom()),
+        dash,
+        gap,
+        stroke,
+    );
+    dashed_line(
+        p,
+        pos2(r.right(), r.bottom()),
+        pos2(r.left(), r.bottom()),
+        dash,
+        gap,
+        stroke,
+    );
+    dashed_line(
+        p,
+        pos2(r.left(), r.bottom()),
+        pos2(r.left(), r.top()),
+        dash,
+        gap,
+        stroke,
+    );
 }
 
 fn draw_slot(p: &egui::Painter, inner: Rect, y: f32, mounted: bool, busy: bool) {
     let left = inner.left() + 4.0;
     let right = inner.right() - 4.0;
-    theme::hairline(p, left, right, y, Palette::line_soft);
+    theme::hairline(p, left, right, y, Palette::LINE_SOFT);
     // Machined ticks.
     let mut x = left + 18.0;
     while x < right - 18.0 {
-        p.line_segment([pos2(x, y - 2.0), pos2(x, y + 2.0)], Stroke::new(0.7, Color32::from_white_alpha(9)));
+        p.line_segment(
+            [pos2(x, y - 2.0), pos2(x, y + 2.0)],
+            Stroke::new(0.7, Color32::from_white_alpha(9)),
+        );
         x += 26.0;
     }
     let cx = inner.center().x;
@@ -2162,21 +2443,28 @@ fn draw_slot(p: &egui::Painter, inner: Rect, y: f32, mounted: bool, busy: bool) 
     p.rect_stroke(
         slot,
         CornerRadius::same(2),
-        Stroke::new(1.0, if mounted { Palette::amber } else { Palette::line }),
+        Stroke::new(
+            1.0,
+            if mounted {
+                Palette::AMBER
+            } else {
+                Palette::LINE
+            },
+        ),
         StrokeKind::Inside,
     );
     if mounted || busy {
         let glow = if busy { 0.5 } else { 0.9 };
-        theme::glow_dot(p, pos2(left + 5.0, y), 1.8, Palette::amber, glow);
+        theme::glow_dot(p, pos2(left + 5.0, y), 1.8, Palette::AMBER, glow);
     } else {
-        p.circle_filled(pos2(left + 5.0, y), 1.8, Palette::faint);
+        p.circle_filled(pos2(left + 5.0, y), 1.8, Palette::FAINT);
     }
     theme::tracked(
         p,
         pos2(left + 13.0, y - 13.0),
         "SLOT 01",
         theme::mono(7.0),
-        Palette::faint,
+        Palette::FAINT,
         1.3,
     );
     let right_text = if busy {
@@ -2192,7 +2480,11 @@ fn draw_slot(p: &egui::Painter, inner: Rect, y: f32, mounted: bool, busy: bool) 
         pos2(right - w, y - 13.0),
         right_text,
         theme::mono(7.0),
-        if mounted || busy { Palette::amber } else { Palette::faint },
+        if mounted || busy {
+            Palette::AMBER
+        } else {
+            Palette::FAINT
+        },
         1.3,
     );
 }
@@ -2238,7 +2530,7 @@ fn load_entries() -> (Vec<Entry>, u64) {
 
     // Include mounts that were created by the CLI but are not in the library.
     for rec in &store.mounts {
-        if entries.iter().any(|e| util::same_path(&e.source, &rec.source)) {
+        if entries.iter().any(|e| same_path(&e.source, &rec.source)) {
             continue;
         }
         if !drive_media(rec.drive.chars().next().unwrap_or('?')) {
@@ -2270,7 +2562,7 @@ fn load_entries() -> (Vec<Entry>, u64) {
         }
         if let Some(entry) = entries
             .iter_mut()
-            .find(|e| util::same_path(&e.source, &rec.source))
+            .find(|e| same_path(&e.source, &rec.source))
         {
             entry.mount = Some(MountedUi {
                 drive: letter,
@@ -2370,7 +2662,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                     let ev = match res {
                         Ok(ev) => ev,
                         Err(e) => Event::Failed {
-                            source: Some(source),
                             message: format!("{e:#}"),
                         },
                     };
@@ -2387,7 +2678,6 @@ fn spawn_worker(ctx: egui::Context) -> (Sender<Job>, Receiver<Event>) {
                                 method,
                             },
                             Err(e) => Event::Failed {
-                                source: Some(source),
                                 message: format!("{e:#}"),
                             },
                         };

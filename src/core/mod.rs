@@ -1,12 +1,12 @@
-pub mod convert;
-pub mod cue;
-pub mod detect;
-pub mod iso;
-pub mod library;
-pub mod model;
-pub mod mounts;
-pub mod paths;
-pub mod util;
+pub(crate) mod convert;
+pub(crate) mod cue;
+pub(crate) mod detect;
+pub(crate) mod format;
+pub(crate) mod iso;
+pub(crate) mod library;
+pub(crate) mod model;
+pub(crate) mod mounts;
+pub(crate) mod paths;
 
 #[cfg(windows)]
-pub mod mount;
+pub(crate) mod mount;

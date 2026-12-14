@@ -2,7 +2,7 @@
 
 use crate::core::model::{IsoMeta, SectorLayout};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{ErrorKind, Read, Seek, SeekFrom};
 
 pub(crate) fn read_user_sector(
     file: &mut File,
@@ -11,7 +11,11 @@ pub(crate) fn read_user_sector(
     sector: u64,
 ) -> std::io::Result<[u8; 2048]> {
     let ss = layout.sector_size() as u64;
-    let off = start + sector * ss + layout.user_offset() as u64;
+    let off = sector
+        .checked_mul(ss)
+        .and_then(|value| start.checked_add(value))
+        .and_then(|value| value.checked_add(layout.user_offset() as u64))
+        .ok_or_else(|| std::io::Error::new(ErrorKind::InvalidData, "ISO sector offset overflow"))?;
     file.seek(SeekFrom::Start(off))?;
     let mut buf = [0u8; 2048];
     file.read_exact(&mut buf)?;
@@ -124,9 +128,12 @@ pub fn parse_at(
     }
 
     let mut dir_data = Vec::with_capacity(root_len.min(8 * 1024 * 1024) as usize);
-    let sectors = (root_len + 2047) / 2048;
+    let sectors = root_len.div_ceil(2048);
     for s in 0..sectors.min(2048) {
-        match read_user_sector(file, layout, start, root_lba + s) {
+        let Some(sector) = root_lba.checked_add(s) else {
+            break;
+        };
+        match read_user_sector(file, layout, start, sector) {
             Ok(v) => dir_data.extend_from_slice(&v),
             Err(_) => break,
         }

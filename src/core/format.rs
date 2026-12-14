@@ -1,4 +1,3 @@
-use std::hash::{Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn now_unix() -> u64 {
@@ -32,7 +31,7 @@ pub fn fmt_count(n: u64) -> String {
     let s = n.to_string();
     let mut out = String::new();
     for (i, c) in s.chars().enumerate() {
-        if i > 0 && (s.len() - i) % 3 == 0 {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
             out.push(',');
         }
         out.push(c);
@@ -56,32 +55,28 @@ pub fn fmt_age(ts: u64) -> String {
     }
 }
 
-/// A short, stable key for a source image. Not cryptographic.
-pub fn hash_path_key(parts: &[&str]) -> String {
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    for p in parts {
-        p.hash(&mut h);
-    }
-    format!("{:016x}", h.finish())
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn file_stamp(path: &std::path::Path) -> (u64, u64) {
-    match std::fs::metadata(path) {
-        Ok(m) => {
-            let len = m.len();
-            let modified = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_nanos() as u64)
-                .unwrap_or(0);
-            (len, modified)
-        }
-        Err(_) => (0, 0),
+    #[test]
+    fn formats_byte_counts() {
+        assert_eq!(fmt_bytes(512), "512 B");
+        assert_eq!(fmt_bytes(1024), "1.00 KB");
+        assert_eq!(fmt_bytes(10 * 1024 * 1024), "10.0 MB");
+        assert_eq!(fmt_bytes(633 * 1024 * 1024), "633 MB");
     }
-}
 
-/// Case-insensitive path comparison on Windows.
-pub fn same_path(a: &std::path::Path, b: &std::path::Path) -> bool {
-    a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+    #[test]
+    fn groups_digits_by_thousands() {
+        assert_eq!(fmt_count(999), "999");
+        assert_eq!(fmt_count(1_234), "1,234");
+        assert_eq!(fmt_count(1_234_567), "1,234,567");
+    }
+
+    #[test]
+    fn treats_missing_or_future_timestamps_as_unknown() {
+        assert_eq!(fmt_age(0), "—");
+        assert_eq!(fmt_age(u64::MAX), "—");
+    }
 }

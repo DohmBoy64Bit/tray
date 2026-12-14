@@ -24,6 +24,9 @@ DATA_DIR_SECTOR = 22
 LICENSE_SECTOR = 23
 MEDIA_DIR_SECTOR = 24
 DEMO_SECTOR = 25
+DATA_NOTE_SECTOR = 26
+MEDIA_NOTE_SECTOR = 27
+TOTAL_SECTORS = 28
 
 DATE7 = bytes([126, 12, 14, 10, 0, 0, 0])
 DATE17 = b"2026121410000000\x00"
@@ -60,23 +63,13 @@ def directory_data(entries: list[bytes]) -> bytes:
     return data.ljust(SECTOR, b"\x00")
 
 
-def text_file(name: bytes, content: bytes) -> tuple[bytes, bytes]:
-    return dir_record(name, 0, len(content), False), content
-
-
 def build_iso() -> bytes:
     # The file records need their sector locations, so build the content first.
     readme = b"TRAY DEMO DISC\n\nThis is a synthetic disc image used for documentation and manual testing.\n"
     license_text = b"Demo content only. Not a real license.\n"
-    demo = (b"TRAY DEMO DATA\n" * 16)
+    demo = b"TRAY DEMO DATA\n" * 16
     data_note = b"Synthetic demos live here.\n"
     media_note = b"Media files would live here.\n"
-
-    # One more sector for a file inside DATA, so the root listing has a file
-    # behind the directory as well.
-    data_file_sector = 26
-    media_file_sector = 27
-    total = 28
 
     root_entries = [
         dir_record(b"\x00", ROOT_SECTOR, SECTOR, True),
@@ -93,14 +86,14 @@ def build_iso() -> bytes:
         [
             dir_record(b"\x00", DATA_DIR_SECTOR, SECTOR, True),
             dir_record(b"\x01", ROOT_SECTOR, SECTOR, True),
-            dir_record(b"NOTE.TXT;1", data_file_sector, len(data_note), False),
+            dir_record(b"NOTE.TXT;1", DATA_NOTE_SECTOR, len(data_note), False),
         ]
     )
     media_dir = directory_data(
         [
             dir_record(b"\x00", MEDIA_DIR_SECTOR, SECTOR, True),
             dir_record(b"\x01", ROOT_SECTOR, SECTOR, True),
-            dir_record(b"MEDIA.TXT;1", media_file_sector, len(media_note), False),
+            dir_record(b"MEDIA.TXT;1", MEDIA_NOTE_SECTOR, len(media_note), False),
         ]
     )
 
@@ -121,7 +114,7 @@ def build_iso() -> bytes:
     pvd[6] = 1
     pvd[8:40] = b" " * 32
     pvd[40:72] = b"DEMO_DISC".ljust(32, b" ")
-    pvd[80:88] = both32(total)
+    pvd[80:88] = both32(TOTAL_SECTORS)
     pvd[120:124] = both16(1)
     pvd[124:128] = both16(1)
     pvd[128:132] = both16(SECTOR)
@@ -147,7 +140,7 @@ def build_iso() -> bytes:
     terminator[1:6] = b"CD001"
     terminator[6] = 1
 
-    image = bytearray(total * SECTOR)
+    image = bytearray(TOTAL_SECTORS * SECTOR)
 
     def put(sector: int, data: bytes) -> None:
         image[sector * SECTOR : sector * SECTOR + len(data)] = data
@@ -162,8 +155,8 @@ def build_iso() -> bytes:
     put(LICENSE_SECTOR, license_text.ljust(SECTOR, b"\x00"))
     put(MEDIA_DIR_SECTOR, media_dir)
     put(DEMO_SECTOR, demo.ljust(SECTOR, b"\x00"))
-    put(data_file_sector, data_note.ljust(SECTOR, b"\x00"))
-    put(media_file_sector, media_note.ljust(SECTOR, b"\x00"))
+    put(DATA_NOTE_SECTOR, data_note.ljust(SECTOR, b"\x00"))
+    put(MEDIA_NOTE_SECTOR, media_note.ljust(SECTOR, b"\x00"))
     return bytes(image)
 
 

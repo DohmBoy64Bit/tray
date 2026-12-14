@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 /// How 2048-byte ISO user data is packed into a sector in the container file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SectorLayout {
     /// Plain ISO/UDF sector: 2048 bytes of user data, no headers.
     Iso2048,
@@ -59,7 +59,7 @@ impl SectorLayout {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImageFormat {
     Iso,
     BinCue,
@@ -84,7 +84,7 @@ impl ImageFormat {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default)]
 pub struct IsoMeta {
     pub volume_id: Option<String>,
     pub volume_space_sectors: u64,
@@ -99,9 +99,10 @@ pub struct IsoMeta {
 impl IsoMeta {
     pub fn volume_label(&self) -> String {
         self.volume_id
-            .clone()
-            .filter(|v| !v.trim().is_empty())
-            .unwrap_or_else(|| "UNTITLED DISC".into())
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .unwrap_or("UNTITLED DISC")
+            .to_string()
     }
 }
 
@@ -183,7 +184,7 @@ pub struct MountRecord {
     pub method: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct LibraryDisc {
     pub path: PathBuf,
     pub added_at: u64,
@@ -197,7 +198,7 @@ impl LibraryDisc {
     pub fn new(path: PathBuf) -> Self {
         Self {
             path,
-            added_at: crate::core::util::now_unix(),
+            added_at: crate::core::format::now_unix(),
             last_mounted: None,
             mount_count: 0,
         }
@@ -237,4 +238,58 @@ pub fn is_primary_image(path: &Path) -> bool {
             .as_deref(),
         Some("iso") | Some("cue") | Some("mdf") | Some("nrg") | Some("ccd")
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn image_named(name: &str) -> ResolvedImage {
+        ResolvedImage {
+            selected: PathBuf::from(name),
+            data_file: PathBuf::from(name),
+            format: ImageFormat::BinCue,
+            layout: SectorLayout::Mode1Raw,
+            start_byte: 0,
+            sectors: 1,
+            track_count: 1,
+            source_bytes: 1,
+            meta: None,
+        }
+    }
+
+    #[test]
+    fn sector_layout_geometry_is_consistent() {
+        for layout in SectorLayout::ALL {
+            assert!(
+                layout.user_offset() + 2048 <= layout.sector_size(),
+                "{layout:?} user data does not fit"
+            );
+        }
+        assert_eq!(SectorLayout::Iso2048.sector_size(), 2048);
+        assert_eq!(SectorLayout::Mode1Raw.user_offset(), 16);
+        assert_eq!(SectorLayout::Mode2Raw.user_offset(), 24);
+        assert_eq!(SectorLayout::Mode2_2336.user_offset(), 8);
+        assert_eq!(SectorLayout::Mode1_2448.user_offset(), 16);
+    }
+
+    #[test]
+    fn extracts_disc_tags_from_file_names() {
+        assert_eq!(
+            image_named("Example Disc (USA) (En,Ja) (Disc 2).cue")
+                .disc_tag()
+                .as_deref(),
+            Some("DISC 2")
+        );
+        assert_eq!(image_named("Plain Disc.cue").disc_tag(), None);
+    }
+
+    #[test]
+    fn volume_label_falls_back_for_empty_id() {
+        let meta = IsoMeta {
+            volume_id: Some("   ".into()),
+            ..Default::default()
+        };
+        assert_eq!(meta.volume_label(), "UNTITLED DISC");
+    }
 }
