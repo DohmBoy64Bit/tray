@@ -165,9 +165,27 @@ pub fn configure_style(ctx: &egui::Context) {
     style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Palette::TEXT);
     style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, Palette::AMBER);
     style.visuals.text_edit_bg_color = Some(Palette::BG);
-    style.visuals.window_stroke = Stroke::new(1.0, Palette::LINE_SOFT);
-    style.visuals.window_corner_radius = egui::CornerRadius::same(14);
+    style.visuals.window_stroke = Stroke::new(1.0, Palette::LINE);
+    style.visuals.window_corner_radius = egui::CornerRadius::same(10);
+    style.visuals.menu_corner_radius = egui::CornerRadius::same(10);
+    style.visuals.widgets.inactive.bg_fill = Palette::PANEL;
+    style.visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+    style.visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, Palette::DIM);
+    style.visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
+    style.visuals.widgets.hovered.bg_fill = Palette::PANEL_HI;
+    style.visuals.widgets.hovered.weak_bg_fill = Palette::PANEL_HI;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Palette::LINE);
+    style.visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, Palette::TEXT);
+    style.visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
+    style.visuals.widgets.active.bg_fill = Palette::PANEL_HI;
+    style.visuals.widgets.active.weak_bg_fill = alpha(Palette::AMBER, 30);
+    style.visuals.widgets.active.bg_stroke = Stroke::new(1.0, alpha(Palette::AMBER, 90));
+    style.visuals.widgets.active.fg_stroke = Stroke::new(1.0, Palette::AMBER);
+    style.visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
     style.spacing.item_spacing = vec2(8.0, 8.0);
+    style.spacing.menu_margin = egui::Margin::same(8);
+    style.spacing.button_padding = vec2(10.0, 6.0);
     style.spacing.scroll.bar_width = 3.0;
     style.spacing.scroll.floating = false;
     style.spacing.scroll.bar_inner_margin = 4.0;
@@ -180,7 +198,7 @@ pub fn configure_style(ctx: &egui::Context) {
     );
     style.text_styles.insert(
         egui::TextStyle::Button,
-        FontId::new(13.0, FontFamily::Name("Semibold".into())),
+        FontId::new(12.5, FontFamily::Name("Semibold".into())),
     );
     style.text_styles.insert(
         egui::TextStyle::Small,

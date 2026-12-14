@@ -82,6 +82,18 @@ impl ImageFormat {
             ImageFormat::Raw => "RAW",
         }
     }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            ImageFormat::Iso => "ISO",
+            ImageFormat::BinCue => "BIN",
+            ImageFormat::Img => "IMG",
+            ImageFormat::CloneCd => "CCD",
+            ImageFormat::MdfMds => "MDF",
+            ImageFormat::Nrg => "NRG",
+            ImageFormat::Raw => "RAW",
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]

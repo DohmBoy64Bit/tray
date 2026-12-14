@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, bail};
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
 use serde_json::json;
 use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
@@ -25,9 +25,9 @@ const BOLD: &str = "\x1b[1m";
     version,
     about = "Tray — mounting discs is easy.",
     long_about = "Tray mounts CD and DVD images on Windows.\n\n\
-                  Run `tray <image>` to mount a disc, `tray` alone for the graphical shell.\n\
-                  ISO, BIN/CUE, IMG, CCD, MDF/MDS and NRG are supported.",
-    arg_required_else_help = false
+                  Run `tray <image>` to mount a disc. For the interactive GUI, launch Tray.exe;\n\
+                  use `tray gui --screenshot <png>` for a non-interactive screenshot.\n\
+                  ISO, BIN/CUE, IMG, CCD, MDF/MDS and NRG are supported."
 )]
 struct Cli {
     /// Machine-readable JSON output.
@@ -75,11 +75,11 @@ enum Cmd {
         #[command(subcommand)]
         cmd: LibraryCmd,
     },
-    /// Open the graphical shell.
+    /// Render the graphical shell to a PNG and exit.
     Gui {
-        /// Render the UI and save a PNG without keeping the window open.
+        /// Destination PNG file.
         #[arg(long, value_name = "PNG")]
-        screenshot: Option<PathBuf>,
+        screenshot: PathBuf,
     },
     /// Show or clear the converted-image cache.
     Cache {
@@ -108,6 +108,12 @@ enum LibraryCmd {
 
 pub fn run() -> i32 {
     let cli = Cli::parse();
+    if cli.command.is_none() && cli.image.is_none() {
+        let mut command = Cli::command();
+        let _ = command.print_help();
+        println!();
+        return 2;
+    }
     let interactive =
         std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none() && !cli.no_color;
     let mut ui = Ui {
@@ -121,7 +127,7 @@ pub fn run() -> i32 {
         Some(cmd) => dispatch(cmd, &mut ui),
         None => match cli.image {
             Some(image) => cmd_mount(&image, None, false, &mut ui),
-            None => crate::gui::run(None),
+            None => unreachable!("no command and no image handled above"),
         },
     };
 
@@ -146,7 +152,7 @@ fn dispatch(cmd: Cmd, ui: &mut Ui) -> Result<()> {
         Cmd::List => cmd_list(ui),
         Cmd::Info { image } => cmd_info(&image, ui),
         Cmd::Library { cmd } => cmd_library(cmd, ui),
-        Cmd::Gui { screenshot } => crate::gui::run(screenshot),
+        Cmd::Gui { screenshot } => crate::gui::run(Some(screenshot)),
         Cmd::Cache { clear } => cmd_cache(clear, ui),
         Cmd::Doctor { mount_test } => cmd_doctor(mount_test.as_deref(), ui),
     }
